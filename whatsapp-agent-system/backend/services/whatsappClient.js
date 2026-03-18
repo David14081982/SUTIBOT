@@ -1,0 +1,570 @@
+// services/whatsappClient.js
+const {
+  default: makeWASocket,
+  DisconnectReason,
+  useMultiFileAuthState,
+  fetchLatestBaileysVersion,
+  makeCacheableSignalKeyStore,
+  downloadMediaMessage,
+} = require('@whiskeysockets/baileys');
+const pino   = require('pino');
+const fs     = require('fs');
+const path   = require('path');
+const qrcode = require('qrcode');
+
+const { getAllFAQ }                                           = require('./faqService');
+const { getConfig, getBotName }                              = require('./configService');
+const { searchFAQWithAI, transcribeAudio, analyzePayStub, analyzeImage } = require('./aiService');
+const { getOrCreateConversation, saveMessage, escalateToAgent, getConversationMessages } = require('./conversationService');
+const { handleFlow, clearState }                             = require('./flowService');
+const { db }                                                 = require('../models/database');
+
+// ─── RAG — import seguro ──────────────────────────────────────────────────────
+let _ragService = null;
+try {
+  _ragService = require('./ragService');
+  console.log('✅ RAG: Base de conocimiento cargada');
+} catch(e) {
+  console.warn('⚠️  RAG no disponible:', e.message);
+}
+
+const AUTH_FOLDER = './data/whatsapp-auth';
+if (!fs.existsSync(AUTH_FOLDER)) fs.mkdirSync(AUTH_FOLDER, { recursive: true });
+
+const BAILEYS_VERSION_FALLBACK = [2, 3000, 1015901307];
+
+let sock             = null;
+let currentQR        = null;
+let connectionStatus = 'disconnected';
+let connectedPhone   = null;
+let ioInstance       = null;
+let reconnectTimer   = null;
+
+const processedMsgIds = new Set();
+function markProcessed(id) {
+  processedMsgIds.add(id);
+  setTimeout(() => processedMsgIds.delete(id), 5 * 60 * 1000);
+}
+
+function setIO(io) {
+  ioInstance = io;
+  io.on('connection', (socket) => {
+    if (currentQR && connectionStatus === 'qr') socket.emit('whatsapp:qr', { qr: currentQR });
+  });
+}
+
+function emit(event, data) { if (ioInstance) ioInstance.emit(event, data); }
+function _getSock()        { return sock; }
+
+let _faqCache   = null;
+let _faqCacheTs = 0;
+const FAQ_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function getCachedFAQ() {
+  const now = Date.now();
+  if (_faqCache && (now - _faqCacheTs) < FAQ_CACHE_TTL_MS) return _faqCache;
+  _faqCache   = getAllFAQ();
+  _faqCacheTs = now;
+  console.log(`🔄 Caché FAQ: ${_faqCache.length} entradas`);
+  return _faqCache;
+}
+
+function invalidateFAQCache() {
+  _faqCache = null; _faqCacheTs = 0;
+  console.log('🗑️  Caché FAQ invalidado');
+}
+
+// ─── Obtener historial reciente de la conversación ───────────────────────────
+// Retorna los últimos N mensajes como array [{role, content}] para pasar a OpenAI
+function getRecentHistory(conversationId, maxMessages = 6) {
+  try {
+    const msgs = getConversationMessages(conversationId);
+    return msgs
+      .slice(-maxMessages)
+      .map(m => ({
+        role:    m.sender_type === 'user' ? 'user' : 'assistant',
+        content: m.content,
+      }));
+  } catch(e) {
+    return [];
+  }
+}
+
+// ─── Obtener el último mensaje del bot en esta conversación ──────────────────
+function getLastBotMessage(conversationId) {
+  try {
+    const row = db.prepare(
+      `SELECT content FROM messages WHERE conversation_id=? AND sender_type='bot'
+       ORDER BY id DESC LIMIT 1`
+    ).get(conversationId);
+    return row?.content || null;
+  } catch(e) { return null; }
+}
+
+// ─── Keywords: mensajes de cierre/confirmación ───────────────────────────────
+const CLOSING_KEYWORDS = [
+  'ok','okay','okey','okie',
+  'gracias','muchas gracias','mil gracias','grax','grac',
+  'de acuerdo','entendido','entendí','comprendido','comprendí',
+  'perfecto','perfecto gracias','listo','ya entendí','ya entiendo',
+  'claro','claro que sí','claro gracias',
+  'excelente','excelente gracias',
+  'bien','muy bien','qué bien','está bien',
+  'sí','si','sip','síp',
+  'no','nop','no gracias',
+  'bye','adios','adiós','hasta luego','nos vemos','hasta pronto',
+  '👍','👌','✅','🙏',
+];
+function isClosingMessage(text) {
+  const t = text.toLowerCase().trim();
+  return CLOSING_KEYWORDS.some(kw => {
+    if (t === kw) return true;
+    if (t.length > 40) return false;
+    const regex = new RegExp(`(^|\\s)${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`);
+    return regex.test(t);
+  });
+}
+
+// ─── Keywords: doble descuento ───────────────────────────────────────────────
+const DOUBLE_DISCOUNT_KEYWORDS = [
+  'doble descuento','doble cobro','me descontaron dos veces',
+  'descuento duplicado','cobro doble','dos descuentos',
+  'me cobraron dos veces','descuento repetido','dos cobros',
+];
+function isDoubleDiscountCase(text) {
+  return DOUBLE_DISCOUNT_KEYWORDS.some(kw => text.toLowerCase().includes(kw));
+}
+
+// ─── Talones de pago ─────────────────────────────────────────────────────────
+function getPayStubRequest(cid)    {
+  return db.prepare('SELECT * FROM pay_stub_requests WHERE conversation_id=? AND status="pending"').get(cid);
+}
+function createPayStubRequest(cid) {
+  if (getPayStubRequest(cid)) return getPayStubRequest(cid);
+  db.prepare('INSERT INTO pay_stub_requests (conversation_id,stubs_received,status) VALUES (?,0,"pending")').run(cid);
+  return getPayStubRequest(cid);
+}
+function incrementPayStub(cid) {
+  db.prepare(`UPDATE pay_stub_requests SET stubs_received=stubs_received+1,updated_at=datetime('now') WHERE conversation_id=? AND status="pending"`).run(cid);
+  return getPayStubRequest(cid);
+}
+function completePayStubRequest(cid) {
+  db.prepare(`UPDATE pay_stub_requests SET status="complete",updated_at=datetime('now') WHERE conversation_id=? AND status="pending"`).run(cid);
+}
+
+// ─── disconnect ──────────────────────────────────────────────────────────────
+function disconnect() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (sock) { try { sock.end(); } catch(e) {} sock = null; }
+  currentQR = null; connectionStatus = 'disconnected'; connectedPhone = null;
+  console.log('🔌 WhatsApp desconectado');
+}
+
+// ─── connectWhatsApp ─────────────────────────────────────────────────────────
+async function connectWhatsApp() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+
+  try {
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);
+
+    let version = BAILEYS_VERSION_FALLBACK;
+    try {
+      ({ version } = await fetchLatestBaileysVersion());
+      console.log(`📦 Baileys: ${version.join('.')}`);
+    } catch(verErr) {
+      console.warn(`⚠️  Baileys fallback (${verErr.message})`);
+    }
+
+    sock = makeWASocket({
+      version,
+      auth: {
+        creds: state.creds,
+        keys:  makeCacheableSignalKeyStore(state.keys, pino({ level: 'silent' })),
+      },
+      printQRInTerminal: false,
+      logger: pino({ level: 'silent' }),
+      browser: ['WhatsApp Agent Bot', 'Chrome', '1.0.0'],
+    });
+
+    sock.ev.on('creds.update', saveCreds);
+
+    sock.ev.on('connection.update', async (update) => {
+      const { connection, lastDisconnect, qr } = update;
+
+      if (qr) {
+        currentQR = await qrcode.toDataURL(qr);
+        connectionStatus = 'qr';
+        emit('whatsapp:qr', { qr: currentQR });
+        console.log('📱 QR generado');
+      }
+
+      if (connection === 'open') {
+        try {
+          const phoneRaw = sock?.authState?.creds?.me?.id || '';
+          connectedPhone = phoneRaw.split(':')[0].replace(/[^0-9]/g, '') || null;
+        } catch(_) { connectedPhone = null; }
+        currentQR = null; connectionStatus = 'connected';
+        emit('whatsapp:connected', { status: 'connected', phone: connectedPhone });
+        console.log(`✅ WhatsApp conectado${connectedPhone ? ` (${connectedPhone})` : ''}`);
+      }
+
+      if (connection === 'close') {
+        currentQR = null; connectionStatus = 'disconnected'; connectedPhone = null;
+        emit('whatsapp:disconnected', { status: 'disconnected' });
+        const reason = lastDisconnect?.error?.output?.statusCode;
+        console.log(`❌ Desconectado. Razón: ${reason}`);
+
+        if (reason === DisconnectReason.loggedOut) {
+          try {
+            if (fs.existsSync(AUTH_FOLDER)) fs.rmSync(AUTH_FOLDER, { recursive: true, force: true });
+            fs.mkdirSync(AUTH_FOLDER, { recursive: true });
+          } catch(e) { console.error('⚠️  No se pudo limpiar auth:', e.message); }
+          reconnectTimer = setTimeout(connectWhatsApp, 3000);
+        } else {
+          reconnectTimer = setTimeout(connectWhatsApp, 5000);
+        }
+      }
+    });
+
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify') return;
+      for (const msg of messages) {
+        try { await handleIncomingMessage(msg); }
+        catch(err) { console.error('❌ Error procesando mensaje:', err.message); }
+      }
+    });
+
+  } catch(err) {
+    console.error('❌ Error iniciando WhatsApp:', err.message);
+    reconnectTimer = setTimeout(connectWhatsApp, 5000);
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MANEJADOR PRINCIPAL DE MENSAJES
+// ─────────────────────────────────────────────────────────────────────────────
+async function handleIncomingMessage(msg) {
+  if (msg.key.fromMe) return;
+
+  const msgId = msg.key.id;
+  if (msgId && processedMsgIds.has(msgId)) return;
+  if (msgId) markProcessed(msgId);
+
+  const remoteJid = msg.key.remoteJid || '';
+  if (remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') return;
+
+  const phone    = remoteJid.replace('@s.whatsapp.net','').replace('@lid','').replace(/[^0-9]/g,'');
+  if (!phone) return;
+  const pushName = msg.pushName || phone;
+
+  const msgType   = Object.keys(msg.message || {})[0];
+  let text        = '';
+  let isAudio     = false;
+  let isImage     = false;
+  let mediaBuffer = null;
+  let mediaMime   = '';
+
+  if (msgType === 'conversation' || msgType === 'extendedTextMessage') {
+    text = msg.message?.conversation || msg.message?.extendedTextMessage?.text || '';
+  } else if (msgType === 'audioMessage' || msgType === 'pttMessage') {
+    isAudio   = true;
+    mediaMime = msg.message?.[msgType]?.mimetype || 'audio/ogg; codecs=opus';
+  } else if (msgType === 'imageMessage') {
+    isImage   = true;
+    mediaMime = msg.message?.imageMessage?.mimetype || 'image/jpeg';
+    text      = msg.message?.imageMessage?.caption || '';
+  } else if (msgType === 'documentMessage') {
+    text = msg.message?.documentMessage?.caption || '';
+  }
+
+  if (isAudio || isImage) {
+    try {
+      mediaBuffer = await downloadMediaMessage(msg, 'buffer', {}, {
+        logger: pino({ level: 'silent' }),
+        reuploadRequest: sock.updateMediaMessage,
+      });
+    } catch(err) { console.error('❌ Error descargando media:', err.message); }
+  }
+
+  if (isAudio && mediaBuffer) {
+    console.log(`🎤 Audio de ${pushName}, transcribiendo...`);
+    const transcript = await transcribeAudio(mediaBuffer, mediaMime);
+    if (transcript) {
+      text = transcript;
+      console.log(`📝 Transcripción: "${text}"`);
+    } else {
+      await sendMessageToJid(remoteJid,
+        `🎤 Hola, soy ${getBotName()}. Recibí tu audio pero no pude entenderlo. ¿Podrías escribir tu pregunta?`);
+      return;
+    }
+  }
+
+  if (!text.trim() && !isImage) return;
+  console.log(`📩 ${pushName}: ${isImage ? `[Imagen]${text ? ` "${text}"` : ''}` : text}`);
+
+  const conv           = getOrCreateConversation(phone, pushName);
+  const displayContent = isAudio ? `🎤 [Audio]: ${text}` : isImage ? `🖼️ [Imagen]${text ? `: ${text}` : ''}` : text;
+  const savedMsg       = saveMessage({ conversationId: conv.id, senderType: 'user', content: displayContent });
+  emit('message:new', { conversationId: conv.id, message: savedMsg, conversation: conv });
+
+  // Agente tiene la conversación activa — bot no interfiere
+  if (conv.status === 'active') {
+    emit('conversation:updated', { conversationId: conv.id });
+    return;
+  }
+
+  // ── Imagen recibida ───────────────────────────────────────────────────────
+  if (isImage && mediaBuffer) {
+    await handleImageMessage(conv, remoteJid, mediaBuffer, mediaMime, text);
+    return;
+  }
+
+  // ── Doble descuento ───────────────────────────────────────────────────────
+  if (isDoubleDiscountCase(text)) {
+    await handleDoubleDiscountCase(conv, remoteJid);
+    return;
+  }
+
+  // ── Flujo de préstamos multi-turno ────────────────────────────────────────
+  const flowResult = await handleFlow(conv, text);
+  if (flowResult.handled) {
+    await sendMessageToJid(remoteJid, flowResult.reply);
+    saveMessage({ conversationId: conv.id, senderType: 'bot', content: flowResult.reply });
+    emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: flowResult.reply } });
+    console.log(`🔀 Flujo préstamos activo #${conv.id}`);
+    return;
+  }
+
+  // ── Mensaje de cierre ─────────────────────────────────────────────────────
+  if (isClosingMessage(text)) {
+    const reply = `¡Con gusto! Si tienes alguna otra pregunta, estoy aquí para ayudarte. 😊`;
+    await sendMessageToJid(remoteJid, reply);
+    saveMessage({ conversationId: conv.id, senderType: 'bot', content: reply });
+    emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: reply } });
+    return;
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // MOTOR DE RESPUESTAS: FAQ → RAG → Escalar
+  // Se ejecuta tanto en status=bot como en status=waiting.
+  // Si el RAG puede responder cuando está en waiting, responde sin re-escalar.
+  // ─────────────────────────────────────────────────────────────────────────
+  const botResponse = await findBestResponse(conv.id, text);
+
+  if (botResponse) {
+    await sendMessageToJid(remoteJid, botResponse.text);
+    saveMessage({ conversationId: conv.id, senderType: 'bot', content: botResponse.text });
+    emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: botResponse.text } });
+
+    // Enviar media adjunta del FAQ si existe
+    if (botResponse.media_url && botResponse.media_type) {
+      const filePath = path.join('./data/uploads', path.basename(botResponse.media_url));
+      if (fs.existsSync(filePath)) {
+        await sendFAQMedia(remoteJid, filePath, botResponse.media_type, botResponse.media_caption);
+      }
+    }
+    console.log(`✅ Respondido vía ${botResponse.source} — conv #${conv.id}`);
+  } else {
+    // Ninguna fuente encontró respuesta
+    if (conv.status === 'waiting') {
+      // Ya está escalado — no re-escalar ni re-enviar el mensaje de transferencia
+      emit('conversation:updated', { conversationId: conv.id });
+      console.log(`ℹ️  Conv #${conv.id} ya en espera — sin re-escalar`);
+    } else {
+      // Primera vez sin respuesta — escalar
+      const updatedConv = escalateToAgent(conv.id, text);
+      const transferMsg = getConfig('transfer_message') ||
+        'Para darte una mejor solución, te voy a conectar con un asesor especializado.';
+      await sendMessageToJid(remoteJid, transferMsg);
+      saveMessage({ conversationId: conv.id, senderType: 'bot', content: transferMsg });
+      emit('conversation:escalated', { conversationId: conv.id, conversation: updatedConv });
+      console.log(`🔔 Conv #${conv.id} escalada`);
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// findBestResponse — busca respuesta en FAQ y luego en RAG con historial
+// Retorna: { text, source, media_url?, media_type?, media_caption? } | null
+// ─────────────────────────────────────────────────────────────────────────────
+async function findBestResponse(conversationId, userText) {
+  // 1. FAQ (Fuse.js + OpenAI)
+  const faqs     = getCachedFAQ();
+  const faqResult = await searchFAQWithAI(userText, faqs);
+  if (faqResult) {
+    return {
+      text:          faqResult.answer,
+      source:        'faq',
+      media_url:     faqResult.media_url     || null,
+      media_type:    faqResult.media_type    || null,
+      media_caption: faqResult.media_caption || null,
+    };
+  }
+
+  // 2. RAG con historial de conversación
+  if (_ragService) {
+    try {
+      // Pasar los últimos 6 mensajes como contexto
+      const history = getRecentHistory(conversationId, 6);
+      const ragAnswer = await _ragService.searchRAG(userText, getBotName(), history);
+      if (ragAnswer) {
+        return { text: ragAnswer, source: 'rag' };
+      }
+    } catch(err) {
+      console.error('[RAG] Error:', err.message);
+    }
+  }
+
+  return null;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// MANEJADOR DE IMÁGENES — con contexto de conversación
+// ─────────────────────────────────────────────────────────────────────────────
+async function handleImageMessage(conv, remoteJid, buffer, mimeType, caption) {
+  // ── Flujo de talones de pago activo ─────────────────────────────────────
+  const request = getPayStubRequest(conv.id);
+  if (request) {
+    await sendMessageToJid(remoteJid, '🔍 Analizando el documento...');
+    const analysis = await analyzePayStub(buffer, mimeType);
+
+    if (analysis.es_nomina && analysis.confianza !== 'baja') {
+      const updated = incrementPayStub(conv.id);
+      if (updated.stubs_received === 1) {
+        const msg = `✅ *Primer talón recibido.*\n\nEnvía ahora el *segundo talón de pago*.`;
+        await sendMessageToJid(remoteJid, msg);
+        saveMessage({ conversationId: conv.id, senderType: 'bot', content: msg });
+      } else if (updated.stubs_received >= 2) {
+        completePayStubRequest(conv.id);
+        const msg = `✅ *Documentos recibidos.*\n\nUn agente los revisará y te contactará.\n⏳ Tiempo estimado: 24-48 horas hábiles.`;
+        await sendMessageToJid(remoteJid, msg);
+        saveMessage({ conversationId: conv.id, senderType: 'bot', content: msg });
+        const updatedConv = escalateToAgent(conv.id, 'Doble descuento: 2 talones validados.');
+        emit('conversation:escalated', { conversationId: conv.id, conversation: updatedConv });
+      }
+    } else {
+      const msg = `⚠️ La imagen no parece ser un talón de pago.\n\nEnvía una foto clara de tu *recibo de nómina* que muestre:\n• Tu nombre\n• Período de pago\n• Descuentos aplicados`;
+      await sendMessageToJid(remoteJid, msg);
+      saveMessage({ conversationId: conv.id, senderType: 'bot', content: msg });
+    }
+    return;
+  }
+
+  // ── Si hay caption, usarlo como texto para FAQ/RAG ───────────────────────
+  if (caption && caption.trim()) {
+    console.log(`🖼️ Imagen con caption: "${caption}" — buscando en FAQ/RAG`);
+    const botResponse = await findBestResponse(conv.id, caption.trim());
+    if (botResponse) {
+      await sendMessageToJid(remoteJid, botResponse.text);
+      saveMessage({ conversationId: conv.id, senderType: 'bot', content: botResponse.text });
+      emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: botResponse.text } });
+      return;
+    }
+  }
+
+  // ── Verificar el último mensaje del bot para dar respuesta contextual ────
+  // Si el bot acaba de hacer una pregunta y el usuario manda imagen sin texto,
+  // en lugar de responder "recibí tu imagen", contextualizamos la respuesta.
+  const lastBotMsg = getLastBotMessage(conv.id);
+  if (lastBotMsg) {
+    // El bot tenía contexto — analizar la imagen con ese contexto
+    const contextPrompt = `El bot acaba de decir: "${lastBotMsg.slice(0, 200)}"\n` +
+      `El usuario respondió enviando una imagen. ¿Qué información útil contiene esta imagen ` +
+      `en relación a la pregunta del bot? Responde de forma breve y útil.`;
+
+    const imageAnalysis = await analyzeImage(buffer, mimeType, contextPrompt);
+    if (imageAnalysis) {
+      const reply = imageAnalysis;
+      await sendMessageToJid(remoteJid, reply);
+      saveMessage({ conversationId: conv.id, senderType: 'bot', content: reply });
+      emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: reply } });
+      return;
+    }
+  }
+
+  // ── Fallback: imagen sin contexto suficiente ─────────────────────────────
+  const msg = `🖼️ Recibí tu imagen. ¿En qué puedo ayudarte? Puedes escribir tu pregunta y con gusto te respondo.`;
+  await sendMessageToJid(remoteJid, msg);
+  saveMessage({ conversationId: conv.id, senderType: 'bot', content: msg });
+  emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: msg } });
+}
+
+// ─── MANEJADOR: DOBLE DESCUENTO ──────────────────────────────────────────────
+async function handleDoubleDiscountCase(conv, remoteJid) {
+  const request = getPayStubRequest(conv.id);
+  if (!request) {
+    createPayStubRequest(conv.id);
+    const msg = `📋 *Reporte de doble descuento*\n\nEntendemos tu situación. Necesitamos tus *dos últimos talones de pago*.\n\nPor favor envía el *primer talón* como imagen.`;
+    await sendMessageToJid(remoteJid, msg);
+    saveMessage({ conversationId: conv.id, senderType: 'bot', content: msg });
+  } else {
+    const remaining = 2 - request.stubs_received;
+    const msg = `📎 Aún necesitamos ${remaining} talón${remaining > 1 ? 'es' : ''} de pago. Por favor envíalo como imagen.`;
+    await sendMessageToJid(remoteJid, msg);
+    saveMessage({ conversationId: conv.id, senderType: 'bot', content: msg });
+  }
+}
+
+// ─── ENVÍO ────────────────────────────────────────────────────────────────────
+async function sendMessageToJid(jid, text) {
+  if (!sock || connectionStatus !== 'connected') {
+    console.error(`❌ No se puede enviar — estado: ${connectionStatus}`);
+    return false;
+  }
+  try {
+    await sock.sendMessage(jid, { text });
+    console.log(`✅ Enviado a: ${jid}`);
+    return true;
+  } catch(err) {
+    console.error(`❌ Error enviando a ${jid}: ${err.message}`);
+    return false;
+  }
+}
+
+async function sendFAQMedia(jid, filePath, mediaType, caption) {
+  if (!sock || connectionStatus !== 'connected') return false;
+  try {
+    const buf = fs.readFileSync(filePath);
+    if (mediaType === 'image') {
+      await sock.sendMessage(jid, { image: buf, caption: caption || '' });
+    } else if (mediaType === 'video') {
+      await sock.sendMessage(jid, { video: buf, caption: caption || '' });
+    } else {
+      await sock.sendMessage(jid, {
+        document: buf,
+        mimetype: 'application/pdf',
+        fileName: path.basename(filePath),
+        caption:  caption || '',
+      });
+    }
+    return true;
+  } catch(err) {
+    console.error(`❌ Error enviando media: ${err.message}`);
+    return false;
+  }
+}
+
+async function sendMessage(phone, text) {
+  if (!phone) return false;
+  const clean = String(phone).replace(/[^0-9]/g, '');
+  let jids = [];
+  if      (clean.length === 13 && clean.startsWith('521')) jids = [`${clean}@s.whatsapp.net`, `52${clean.slice(3)}@s.whatsapp.net`];
+  else if (clean.length === 12 && clean.startsWith('52'))  jids = [`${clean}@s.whatsapp.net`, `521${clean.slice(2)}@s.whatsapp.net`];
+  else if (clean.length === 10)                            jids = [`521${clean}@s.whatsapp.net`, `52${clean}@s.whatsapp.net`];
+  else                                                     jids = [`${clean}@s.whatsapp.net`];
+
+  for (const jid of jids) {
+    if (await sendMessageToJid(jid, text)) return true;
+  }
+  console.error(`❌ Todos los formatos fallaron: ${clean}`);
+  return false;
+}
+
+function getStatus() {
+  return { status: connectionStatus, qr: currentQR, phone: connectedPhone };
+}
+
+module.exports = {
+  connectWhatsApp, sendMessage, getStatus,
+  disconnect, setIO, _getSock, invalidateFAQCache,
+};

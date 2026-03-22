@@ -114,6 +114,7 @@ function UploadDocumentModal({ program, onSave, onClose }) {
   const [title,   setTitle]   = useState('');
   const [loading, setLoading] = useState(false);
   const [error,   setError]   = useState('');
+  const [replaceExisting, setReplaceExisting] = useState(false);
   const fileRef = useRef();
 
   function handleFileChange(e) {
@@ -132,6 +133,7 @@ function UploadDocumentModal({ program, onSave, onClose }) {
       const fd = new FormData();
       fd.append('file', file);
       fd.append('title', title || file.name);
+      fd.append('replaceExisting', replaceExisting ? '1' : '0');
       await API.post(`/programs/${program.id}/documents`, fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
@@ -181,6 +183,20 @@ function UploadDocumentModal({ program, onSave, onClose }) {
           placeholder="Ej: Reglamento de préstamos 2024"
           className="w-full bg-surface-input border border-surface-border rounded-xl px-4 py-2.5 text-sm text-text-primary placeholder-text-muted focus:outline-none focus:border-lime-400" />
       </div>
+      <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-3 text-xs text-yellow-700">
+        <label className="flex items-start gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={replaceExisting}
+            onChange={e => setReplaceExisting(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            <strong>Reemplazar documentos existentes</strong><br />
+            Si este programa ya tiene documentos, se eliminarán de raíz antes de subir el nuevo.
+          </span>
+        </label>
+      </div>
       {error && <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-sm text-red-600">{error}</div>}
       <div className="flex gap-3 pt-1">
         <button type="button" onClick={onClose}
@@ -208,6 +224,8 @@ function ProgramCard({ program, onRefresh }) {
   const [deleting,      setDeleting]      = useState(false);
   const [deletingDoc,   setDeletingDoc]   = useState(null);
   const [reprocessing,  setReprocessing]  = useState(null); // doc id being reprocessed
+  const [audit,         setAudit]         = useState(null);
+  const [loadingAudit,  setLoadingAudit]  = useState(false);
 
   const loadDocuments = useCallback(async () => {
     setLoadingDocs(true);
@@ -218,9 +236,21 @@ function ProgramCard({ program, onRefresh }) {
     finally { setLoadingDocs(false); }
   }, [program.id]);
 
+  const loadAudit = useCallback(async () => {
+    setLoadingAudit(true);
+    try {
+      const { data } = await API.get(`/programs/${program.id}/audit`);
+      setAudit(data);
+    } catch(e) { console.error(e); }
+    finally { setLoadingAudit(false); }
+  }, [program.id]);
+
   useEffect(() => {
-    if (expanded) loadDocuments();
-  }, [expanded, loadDocuments]);
+    if (expanded) {
+      loadDocuments();
+      loadAudit();
+    }
+  }, [expanded, loadDocuments, loadAudit]);
 
   async function handleToggleStatus() {
     try {
@@ -337,6 +367,13 @@ function ProgramCard({ program, onRefresh }) {
       {/* Lista de documentos */}
       {expanded && (
         <div className="border-t border-surface-border bg-surface px-4 py-3 space-y-2">
+          {!loadingAudit && audit?.findings?.length > 0 && (
+            <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-3 text-xs text-yellow-700">
+              {audit.findings.map((f, i) => (
+                <p key={i}>• {f.message}</p>
+              ))}
+            </div>
+          )}
           {loadingDocs ? (
             <div className="flex items-center justify-center py-4">
               <div className="w-5 h-5 border-2 border-lime-200 border-t-lime-500 rounded-full animate-spin" />
@@ -397,6 +434,13 @@ function ProgramCard({ program, onRefresh }) {
                           </span>
                         )}
                       </div>
+                      {audit?.documents?.find(d => d.id === doc.id)?.findings?.length > 0 && (
+                        <div className="mt-1 space-y-1">
+                          {audit.documents.find(d => d.id === doc.id).findings.map((f, i) => (
+                            <p key={i} className="text-[11px] text-orange-600">• {f.message}</p>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* Botón reprocesar — visible cuando chunk_count = 0 o embeddings incompletos */}
@@ -462,16 +506,19 @@ export default function KnowledgeBase() {
   const [loading,    setLoading]    = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [error,      setError]      = useState('');
+  const [auditSummary, setAuditSummary] = useState(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [pRes, sRes] = await Promise.all([
+      const [pRes, sRes, aRes] = await Promise.all([
         API.get('/programs'),
         API.get('/knowledge-base/stats'),
+        API.get('/knowledge-base/audit'),
       ]);
       setPrograms(pRes.data);
       setStats(sRes.data);
+      setAuditSummary(aRes.data);
       setError('');
     } catch(e) {
       setError(e.response?.data?.error || 'Error al cargar la base de conocimiento');
@@ -567,6 +614,17 @@ export default function KnowledgeBase() {
               Esto ocurrió porque fueron subidos antes de que se corrigiera un error del sistema.
             </p>
           </div>
+        </div>
+      )}
+
+      {auditSummary?.summary?.programsWithFindings > 0 && (
+        <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4 mb-4">
+          <p className="text-sm font-semibold text-yellow-700">
+            Auditoría detectó hallazgos en {auditSummary.summary.programsWithFindings} programa(s)
+          </p>
+          <p className="text-xs text-yellow-600 mt-1">
+            Expande cada programa para revisar documentos duplicados, chunks faltantes o contenido potencialmente contaminado.
+          </p>
         </div>
       )}
 

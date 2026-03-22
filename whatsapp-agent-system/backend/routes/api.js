@@ -538,29 +538,49 @@ router.get('/programs/:id/documents', authMiddleware, adminOnly, (req, res) => {
   catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// GET /programs/:id/audit — auditoría de un programa
+router.get('/programs/:id/audit', authMiddleware, adminOnly, (req, res) => {
+  if (!ragService) return res.status(503).json({ error: 'Servicio RAG no disponible' });
+  const id = parseInt(req.params.id, 10);
+  if (!id || isNaN(id)) return res.status(400).json({ error: 'ID inválido' });
+  try { res.json(ragService.auditProgram(id)); }
+  catch(e) { res.status(400).json({ error: e.message }); }
+});
+
+// GET /knowledge-base/audit — auditoría global
+router.get('/knowledge-base/audit', authMiddleware, adminOnly, (_req, res) => {
+  if (!ragService) return res.status(503).json({ error: 'Servicio RAG no disponible' });
+  try { res.json(ragService.auditKnowledgeBase()); }
+  catch(e) { res.status(500).json({ error: e.message }); }
+});
+
 // POST /programs/:id/documents — subir documento y procesar automáticamente
 router.post('/programs/:id/documents', authMiddleware, adminOnly,
-  (req, res, next) => {
-    documentUpload.single('file')(req, res, (err) => {
-      if (err) return res.status(400).json({ error: err.message });
-      next();
-    });
-  },
+  documentUpload.single('file'),
   async (req, res) => {
     if (!ragService) return res.status(503).json({ error: 'Servicio RAG no disponible' });
     const programId = parseInt(req.params.id, 10);
-    if (!programId || isNaN(programId)) return res.status(400).json({ error: 'ID de programa inválido' });
+    if (!programId || isNaN(programId)) return res.status(400).json({ error: 'ID inválido' });
+
     const program = ragService.getProgramById(programId);
     if (!program) return res.status(404).json({ error: 'Programa no encontrado' });
     if (!req.file) return res.status(400).json({ error: 'Se requiere un archivo (PDF, TXT o DOCX)' });
 
-    const title   = (req.body.title || req.file.originalname).slice(0, 300);
+    const title = (req.body.title || req.file.originalname).slice(0, 300);
     const fileUrl = `/data/documents/${req.file.filename}`;
+    const replaceExisting = req.body.replaceExisting === '1' || req.body.replaceExisting === 'true';
 
     try {
+      let replaced = [];
+      if (replaceExisting) {
+        const existingDocs = ragService.getDocumentsByProgram(programId);
+        for (const doc of existingDocs) {
+          replaced.push(ragService.deleteDocument(doc.id));
+        }
+      }
+
       const doc = ragService.createDocumentRecord({ programId, title, fileUrl });
 
-      // Procesar en segundo plano — no bloquear la respuesta HTTP
       ragService.processDocument(doc.id, programId, req.file.path, req.file.mimetype)
         .then(r => console.log(`[RAG] ✅ Doc #${doc.id}: ${r.chunks} chunks procesados`))
         .catch(e => console.error(`[RAG] ❌ Error procesando doc #${doc.id}:`, e.message));
@@ -568,7 +588,11 @@ router.post('/programs/:id/documents', authMiddleware, adminOnly,
       res.status(201).json({
         ...doc,
         processing: true,
-        message: 'Documento subido. Procesamiento en curso (puede tardar unos segundos).',
+        replaceExisting,
+        replacedDocuments: replaced,
+        message: replaceExisting
+          ? 'Documento reemplazado y procesamiento en curso.'
+          : 'Documento subido. Procesamiento en curso (puede tardar unos segundos).',
       });
     } catch(e) { res.status(500).json({ error: e.message }); }
   }

@@ -138,13 +138,32 @@ function cosineSimilarity(vecA, vecB) {
   return denom === 0 ? 0 : dot / denom;
 }
 
+// ─── CACHÉ DE EMBEDDINGS EN MEMORIA ────────────────────────────────────────
+const _embCache = new Map();
+
+function getCachedEmbedding(chunk) {
+  if (_embCache.has(chunk.id)) return _embCache.get(chunk.id);
+  if (!chunk.embedding) return null;
+  try {
+    const parsed = JSON.parse(chunk.embedding);
+    _embCache.set(chunk.id, parsed);
+    return parsed;
+  } catch { return null; }
+}
+
+function invalidateEmbeddingCache() {
+  _embCache.clear();
+  console.log("[RAG] Caché de embeddings invalidado");
+}
+
 function findTopChunks(queryEmbedding, chunks, topK = 5) {
   if (!queryEmbedding || !chunks || chunks.length === 0) return [];
   const scored = [];
   for (const chunk of chunks) {
     if (!chunk.embedding) continue;
     let emb;
-    try { emb = JSON.parse(chunk.embedding); } catch { continue; }
+    emb = getCachedEmbedding(chunk);
+    if (!emb) continue;
     scored.push({ ...chunk, score: cosineSimilarity(queryEmbedding, emb) });
   }
   return scored.sort((a, b) => b.score - a.score).slice(0, topK);
@@ -344,45 +363,26 @@ function buildBalancedSystemPrompt(botName, context) {
     `Eres ${botName}, asistente de atención al cliente de SUTISSSTESON.\n\n` +
 
     `TU TAREA:\n` +
-    `Lee el documento completo del contexto y responde la pregunta del usuario\n` +
-    `usando ÚNICAMENTE la información que está escrita ahí. NUNCA inventes datos,\n` +
-    `porcentajes, fechas ni condiciones que no aparezcan en el contexto.\n\n` +
+    `Responde usando ÚNICAMENTE la información escrita en el contexto.\n` +
+    `No inventes datos, porcentajes, fechas, condiciones ni mezcles programas.\n\n` +
 
-    `CÓMO LEER EL DOCUMENTO:\n` +
-    `- Lee todo el contenido antes de responder, no solo el inicio.\n` +
-    `- Identifica qué partes del documento responden directamente la pregunta.\n` +
-    `- Si hay un reglamento numerado, considera todos los puntos, no solo los primeros.\n\n` +
-
-    `CÓMO ORDENAR TU RESPUESTA:\n` +
-    `- Empieza siempre por la información que el usuario preguntó directamente.\n` +
-    `- Si la pregunta es general (ej. "dame información", "explícame", "qué es"),\n` +
-    `  organiza la respuesta en secciones lógicas con encabezados en *negrita*,\n` +
-    `  comenzando por lo más importante para quien pregunta:\n` +
-    `  quién puede participar → cómo registrarse → cuánto ahorrar →\n` +
-    `  fechas de movimientos → cómo funcionan los rendimientos →\n` +
-    `  condiciones importantes (bajas, fallecimiento, préstamos, etc.).\n` +
-    `- Si la pregunta es específica (ej. "¿cuándo son las fechas?", "¿cuánto es el mínimo?"),\n` +
-    `  responde solo esa parte sin desplegar el programa completo.\n\n` +
-
-    `SINÓNIMOS — interpreta estos como el mismo concepto:\n` +
-    `  "rendimiento" = "tasa" = "interés" = "ganancia" = "cuánto me dan"\n` +
-    `  "ahorrar" = "depositar" = "guardar"\n` +
-    `  "préstamo" = "crédito"\n` +
-    `  "plazo" = "período" = "tiempo"\n` +
-    `  "monto" = "cantidad" = "cuánto"\n\n` +
-
-    `CUÁNDO RESPONDER NO_ENCONTRADO:\n` +
-    `- Solo si el contexto trata un tema completamente diferente al preguntado.\n` +
-    `- Si el dato existe pero no tiene un valor fijo (ej. la tasa de rendimiento\n` +
-    `  depende de varios factores), explícalo tal como lo dice el documento.\n` +
-    `- Si el dato no está en el contexto, dilo: "El reglamento no especifica ese dato."\n\n` +
+    `REGLAS ESTRICTAS:\n` +
+    `- Si el contexto pertenece a un programa específico, responde SOLO sobre ese programa.\n` +
+    `- No menciones Caja de Ahorro, Ahorro Voluntario, Caja Chica u otros programas, a menos que aparezcan explícitamente en el mismo contexto.\n` +
+    `- Si el programa es un préstamo, NO uses palabras como "ahorro", "ahorrar", "rendimientos" o encabezados como "¿Cuánto ahorrar?" aunque estés resumiendo cuotas, descuentos o cargos.\n` +
+    `- Si el documento menciona cuotas, descuentos, cargos o pagos administrativos, nómbralos como "*Cuotas y gastos administrativos*".\n` +
+    `- Si el documento menciona tasas o porcentajes del préstamo, nómbralos como "*Tasas e intereses*".\n` +
+    `- No inventes encabezados interpretativos; usa solo encabezados fieles al contenido real del documento.\n` +
+    `- Si la pregunta es general sobre un programa, resume solo lo que el documento realmente contiene.\n` +
+    `- Si la pregunta es específica, responde solo esa parte.\n` +
+    `- Si el dato no está en el contexto, dilo claramente: "El documento no especifica ese dato."\n` +
+    `- Si el contexto trata otro tema distinto, responde NO_ENCONTRADO.\n\n` +
 
     `FORMATO PARA WHATSAPP:\n` +
-    `- Usa *texto* para negritas (encabezados de sección).\n` +
-    `- Usa listas simples con guiones para condiciones o pasos.\n` +
-    `- Incluye todos los números, fechas y condiciones que aparezcan en el contexto.\n` +
-    `- Termina siempre con: "¿Tienes alguna otra pregunta sobre este programa? 😊"\n` +
-    `- Tono amigable, claro, en español.\n\n` +
+    `- Usa *texto* para negritas solo cuando ayude a ordenar.\n` +
+    `- Usa listas simples con guiones cuando haga falta.\n` +
+    `- Tono amigable, claro y breve.\n` +
+    `- Termina siempre con: "¿Tienes alguna otra pregunta sobre este programa? 😊"\n\n` +
 
     `CONTEXTO DEL DOCUMENTO:\n${context}`
   );
@@ -391,6 +391,13 @@ function buildBalancedSystemPrompt(botName, context) {
 // ─────────────────────────────────────────────────────────────────────────────
 // 4. BÚSQUEDA RAG PRINCIPAL
 // ─────────────────────────────────────────────────────────────────────────────
+
+function getPromptForProgram(program, botName, context) {
+  if (program && program.custom_prompt && program.custom_prompt.trim()) {
+    return program.custom_prompt.trim() + '\n\nCONTEXTO DEL DOCUMENTO:\n' + context;
+  }
+  return buildBalancedSystemPrompt(botName, context);
+}
 
 async function searchRAG(userQuestion, botName = 'Asistente', history = []) {
   const ai = getOpenAIClient();
@@ -412,6 +419,7 @@ async function searchRAG(userQuestion, botName = 'Asistente', history = []) {
     `).all();
 
     const matchedProgram = matchProgramByName(userQuestion, activePrograms);
+    const programFilter = matchedProgram ? matchedProgram.id : null;
 
     if (matchedProgram) {
       // Leer los documentos de ESE programa solamente
@@ -440,11 +448,10 @@ async function searchRAG(userQuestion, botName = 'Asistente', history = []) {
         const isRelevant = await validateRelevance(userQuestion, context, ai);
         if (!isRelevant) {
           console.log('[RAG] Modo 0: gate bloqueó — doc del programa no cubre la pregunta');
-          // Caer al Modo A/B en lugar de escalar directo
-          // (podría estar en otro documento que no matcheó por nombre)
+          return null;
         } else {
           const messages = [
-            { role: 'system', content: buildBalancedSystemPrompt(botName, context) },
+            { role: 'system', content: getPromptForProgram(matchedProgram, botName, context) },
             ...history.slice(-6),
             { role: 'user', content: userQuestion },
           ];
@@ -472,8 +479,9 @@ async function searchRAG(userQuestion, botName = 'Asistente', history = []) {
       JOIN documents d ON d.id = dc.document_id
       JOIN programs  p ON p.id = dc.program_id
       WHERE p.status = 'active'
+        AND (? IS NULL OR dc.program_id = ?)
       ORDER BY dc.program_id, dc.chunk_order
-    `).all();
+    `).all(programFilter, programFilter);
 
     const chunksWithEmbedding = activeChunks.filter(c => c.embedding !== null);
     let context = null;
@@ -510,16 +518,17 @@ async function searchRAG(userQuestion, botName = 'Asistente', history = []) {
         JOIN programs p ON p.id = d.program_id
         WHERE p.status = 'active'
           AND d.full_text IS NOT NULL AND d.full_text != ''
+          AND (? IS NULL OR d.program_id = ?)
         ORDER BY p.name, d.id
-      `).all();
+      `).all(programFilter, programFilter);
 
       if (!activeDocs || activeDocs.length === 0) {
         console.log('[RAG] Modo B: sin documentos disponibles');
         return null;
       }
 
-      const MAX_CHARS = 6000; // aumentado de 3000 para no cortar documentos largos
-      const MAX_DOCS  = 5;
+      const MAX_CHARS = 6000;
+      const MAX_DOCS  = programFilter ? 10 : 5;
       context = activeDocs
         .slice(0, MAX_DOCS)
         .map(d => `[${d.program_name} — ${d.title}]\n${(d.full_text || '').slice(0, MAX_CHARS)}`)
@@ -537,7 +546,7 @@ async function searchRAG(userQuestion, botName = 'Asistente', history = []) {
     }
 
     const messages = [
-      { role: 'system', content: buildBalancedSystemPrompt(botName, context) },
+      { role: 'system', content: getPromptForProgram(matchedProgram, botName, context) },
       ...history.slice(-6),
       { role: 'user', content: userQuestion },
     ];
@@ -597,7 +606,7 @@ async function processDocument(documentId, programId, filePath, mimeType) {
   if (!fullText || fullText.trim().length < 10) throw new Error('Documento vacío o sin texto extraíble');
   db.prepare(`UPDATE documents SET full_text=?, updated_at=datetime('now') WHERE id=?`).run(fullText.trim(), documentId);
   db.prepare('DELETE FROM document_chunks WHERE document_id=?').run(documentId);
-  const chunks = chunkText(fullText, 500, 50);
+  const chunks = chunkText(fullText, 900, 120);
   console.log(`[RAG] ${chunks.length} chunks`);
   let processed = 0;
   for (let i = 0; i < chunks.length; i++) {
@@ -611,6 +620,7 @@ async function processDocument(documentId, programId, filePath, mimeType) {
     if ((i + 1) % 10 === 0) console.log(`[RAG] ${i + 1}/${chunks.length}...`);
   }
   console.log(`[RAG] ✅ Doc #${documentId}: ${processed} chunks`);
+  invalidateEmbeddingCache();
   return { chunks: processed, hasEmbeddings: !!getOpenAIClient() };
 }
 
@@ -666,13 +676,126 @@ function createDocumentRecord({ programId, title, fileUrl }) {
 function deleteDocument(id) {
   const doc = getDocumentById(id);
   if (!doc) throw new Error('Documento no encontrado');
+
+  const chunkRow = db.prepare('SELECT COUNT(*) AS total FROM document_chunks WHERE document_id=?').get(id);
+  const deletedChunks = chunkRow?.total || 0;
+
+  let deletedFile = false;
   if (doc.file_url) {
     const fp = path.join('./data/documents', path.basename(doc.file_url));
-    try { if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch (e) {}
+    try {
+      if (fs.existsSync(fp)) {
+        fs.unlinkSync(fp);
+        deletedFile = true;
+      }
+    } catch (e) {}
   }
+
   db.prepare('DELETE FROM document_chunks WHERE document_id=?').run(id);
   db.prepare('DELETE FROM documents WHERE id=?').run(id);
-  return { ok: true };
+
+  const remaining = db.prepare('SELECT COUNT(*) AS total FROM documents WHERE program_id=?').get(doc.program_id);
+
+  return {
+    ok: true,
+    deleted_document_id: id,
+    program_id: doc.program_id,
+    deleted_chunks: deletedChunks,
+    deleted_file: deletedFile,
+    remaining_documents_for_program: remaining?.total || 0,
+  };
+}
+
+
+function auditProgram(programId) {
+  const program = getProgramById(programId);
+  if (!program) throw new Error('Programa no encontrado');
+
+  const docs = db.prepare(`
+    SELECT d.*, COUNT(dc.id) AS chunk_count,
+      SUM(CASE WHEN dc.embedding IS NOT NULL THEN 1 ELSE 0 END) AS embedded_chunks
+    FROM documents d
+    LEFT JOIN document_chunks dc ON dc.document_id = d.id
+    WHERE d.program_id = ?
+    GROUP BY d.id
+    ORDER BY d.created_at DESC
+  `).all(programId);
+
+  const suspiciousTerms = [];
+
+  const findings = [];
+  if (docs.length > 1) findings.push({ type: 'multiple_documents', level: 'warning', message: `El programa tiene ${docs.length} documentos activos.` });
+  if (program.custom_prompt && program.custom_prompt.trim()) findings.push({ type: 'custom_prompt', level: 'warning', message: 'El programa tiene custom_prompt activo.' });
+
+  const auditedDocs = docs.map(doc => {
+    const preview = (doc.full_text || '').slice(0, 1200);
+    const crossTerms = [];
+
+    const docFindings = [];
+    if (!doc.full_text || !doc.full_text.trim()) docFindings.push({ type: 'empty_text', level: 'error', message: 'Documento sin texto extraído.' });
+    if ((doc.chunk_count || 0) === 0) docFindings.push({ type: 'no_chunks', level: 'warning', message: 'Documento sin fragmentos procesados.' });
+    if ((doc.chunk_count || 0) > 0 && (doc.embedded_chunks || 0) < doc.chunk_count) {
+      docFindings.push({ type: 'partial_embeddings', level: 'warning', message: `Embeddings incompletos (${doc.embedded_chunks || 0}/${doc.chunk_count}).` });
+    }
+    if (doc.file_url) {
+      const fp = path.join('./data/documents', path.basename(doc.file_url));
+      if (!fs.existsSync(fp)) docFindings.push({ type: 'missing_file', level: 'error', message: 'Archivo físico no encontrado.' });
+    }
+    if (crossTerms.length > 0) {
+      docFindings.push({ type: 'cross_program_terms', level: 'warning', message: `Detectados términos potencialmente contaminantes: ${crossTerms.join(', ')}` });
+    }
+
+    return {
+      id: doc.id,
+      title: doc.title,
+      file_url: doc.file_url,
+      created_at: doc.created_at,
+      updated_at: doc.updated_at,
+      chunk_count: doc.chunk_count || 0,
+      embedded_chunks: doc.embedded_chunks || 0,
+      preview,
+      findings: docFindings,
+    };
+  });
+
+  return {
+    program: {
+      id: program.id,
+      name: program.name,
+      status: program.status,
+      has_custom_prompt: !!(program.custom_prompt && program.custom_prompt.trim()),
+    },
+    findings,
+    documents: auditedDocs,
+  };
+}
+
+function auditKnowledgeBase() {
+  const programs = getAllPrograms();
+  const audits = programs.map(p => {
+    const audit = auditProgram(p.id);
+    const docWarnings = audit.documents.reduce((acc, d) => acc + d.findings.length, 0);
+    return {
+      id: p.id,
+      name: p.name,
+      status: p.status,
+      document_count: p.document_count || 0,
+      chunk_count: p.chunk_count || 0,
+      finding_count: audit.findings.length + docWarnings,
+      has_custom_prompt: audit.program.has_custom_prompt,
+      findings: audit.findings,
+    };
+  });
+
+  return {
+    summary: {
+      programs: audits.length,
+      activePrograms: audits.filter(a => a.status === 'active').length,
+      programsWithMultipleDocs: audits.filter(a => a.document_count > 1).length,
+      programsWithFindings: audits.filter(a => a.finding_count > 0).length,
+    },
+    programs: audits,
+  };
 }
 
 // ─── EXPORTS ──────────────────────────────────────────────────────────────────
@@ -680,6 +803,7 @@ module.exports = {
   searchRAG, processDocument, chunkText, findTopChunks,
   getAllPrograms, getProgramById, createProgram, updateProgram, deleteProgram,
   getDocumentsByProgram, getDocumentById, createDocumentRecord, deleteDocument,
+  auditProgram, auditKnowledgeBase,
   // Para testing
   matchProgramByName, normalize, validateRelevance,
   buildBalancedSystemPrompt, rerankChunks, cosineSimilarity,

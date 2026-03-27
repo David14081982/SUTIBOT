@@ -202,6 +202,7 @@ async function sendBirthdayMessages(testMode = false) {
 
   // Actualizar métricas
   if (!testMode && sent > 0) {
+    const today = new Date();
     const dateStr = today.toISOString().split('T')[0];
     db.prepare(`
       INSERT INTO daily_metrics (date, birthday_sent) VALUES (?, ?)

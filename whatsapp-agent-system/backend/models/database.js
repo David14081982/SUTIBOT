@@ -205,6 +205,8 @@ async function initializeDatabase() {
   }
 
   // Migraciones de columnas existentes
+  try { _db.exec(`ALTER TABLE contacts ADD COLUMN jid TEXT`); } catch(e) {}
+  try { _db.exec(`ALTER TABLE contacts ADD COLUMN lid TEXT`); } catch(e) {}
   try { _db.exec(`ALTER TABLE users ADD COLUMN department_id INTEGER`); } catch(e) {}
   try { _db.exec(`ALTER TABLE conversations ADD COLUMN department_id INTEGER`); } catch(e) {}
   try { _db.exec(`ALTER TABLE faq ADD COLUMN department_id INTEGER`); } catch(e) {}
@@ -269,12 +271,13 @@ async function initializeDatabase() {
   try {
     _db.exec(`
       CREATE TABLE IF NOT EXISTS programs (
-        id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        name        TEXT NOT NULL,
-        description TEXT,
-        status      TEXT NOT NULL DEFAULT 'active',
-        created_at  TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        name          TEXT NOT NULL,
+        description   TEXT,
+        status        TEXT NOT NULL DEFAULT 'active',
+        custom_prompt TEXT,
+        created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
       )
     `);
   } catch(e) {}
@@ -312,6 +315,28 @@ async function initializeDatabase() {
   try {
     const docsDir = './data/documents';
     if (!fs.existsSync(docsDir)) fs.mkdirSync(docsDir, { recursive: true });
+  } catch(e) {}
+
+  // Migración: agregar custom_prompt si no existe (para DBs existentes)
+  try {
+    _db.exec(`ALTER TABLE programs ADD COLUMN custom_prompt TEXT`);
+    console.log('✅ Migración: custom_prompt agregado a programs');
+  } catch(e) {} // Si ya existe, ignorar el error
+
+  // ─── TABLA: loan_notification_log ────────────────────────────────────────
+  try {
+    _db.exec(`
+      CREATE TABLE IF NOT EXISTS loan_notification_log (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        loan_id       TEXT    NOT NULL,
+        nombre        TEXT    NOT NULL,
+        telefono      TEXT    NOT NULL,
+        status        TEXT    NOT NULL DEFAULT 'sent',
+        error_message TEXT,
+        sent_at       TEXT    NOT NULL DEFAULT (datetime('now'))
+      )
+    `);
+    console.log('✅ Tabla loan_notification_log lista');
   } catch(e) {}
 
   console.log('✅ Tablas RAG listas (programs, documents, document_chunks)');
@@ -353,6 +378,25 @@ async function initializeDatabase() {
     if (!exists) _db.prepare('INSERT INTO system_config (key,value) VALUES (?,?)').run(key, value);
   }
   console.log('✅ Configuración del sistema inicializada');
+
+  // Plantilla de notificación de préstamos por defecto
+  try {
+    const tplKey = 'loan_notification_template';
+    const tplExists = _db.prepare('SELECT id FROM system_config WHERE key=?').get(tplKey);
+    if (!tplExists) {
+      const defaultTpl =
+        'Hola {NOMBRE},\n' +
+        'Te informamos que tu solicitud de {Fondo} con *ID {ID}* ha sido autorizada y procesada correctamente.\n' +
+        '_(Puede tardar unas horas en verse reflejado)._\n\n' +
+        '*Monto autorizado*: {monto}\n' +
+        '*Total a pagar*: {total}\n' +
+        '*Plazo*: {pagos}\n\n' +
+        '*Amortización de pagos*:\n' +
+        '{tabla}';
+      _db.prepare('INSERT INTO system_config (key,value) VALUES (?,?)').run(tplKey, defaultTpl);
+      console.log('✅ Plantilla de notificación de préstamos creada');
+    }
+  } catch(e) {}
 
   console.log('✅ Base de datos inicializada');
   return _db;

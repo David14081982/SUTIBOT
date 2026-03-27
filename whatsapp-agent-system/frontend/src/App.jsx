@@ -14,6 +14,9 @@ import Birthdays from './pages/Birthdays';
 import Settings from './pages/Settings';
 import Prestamos from './pages/Prestamos';
 import KnowledgeBase from './pages/KnowledgeBase';
+import PromptIA from './pages/PromptIA';
+import LoanNotifications from './pages/LoanNotifications';
+import AccountState from './pages/AccountState';
 
 function RequireAuth({ children }) {
   const { user, loading } = useAuth();
@@ -67,7 +70,7 @@ export default function App() {
               } />
 
               <Route path="agents" element={
-                <RequireAdmin><Agents /></RequireAdmin>
+                <RequireScreen screenKey="agents"><Agents /></RequireScreen>
               } />
 
               <Route path="faq" element={
@@ -88,15 +91,27 @@ export default function App() {
                 </RequireScreen>
               } />
 
-              <Route path="settings" element={<Settings />} />
-
-              <Route path="prestamos" element={
-                <RequireAdmin><Prestamos /></RequireAdmin>
+              <Route path="settings" element={
+                <RequireScreen screenKey="settings"><Settings /></RequireScreen>
               } />
 
-              {/* Base de Conocimiento — solo admin */}
+              <Route path="prestamos" element={
+                <RequireScreen screenKey="prestamos"><Prestamos /></RequireScreen>
+              } />
+
               <Route path="knowledge-base" element={
-                <RequireAdmin><KnowledgeBase /></RequireAdmin>
+                <RequireScreen screenKey="knowledge-base"><KnowledgeBase /></RequireScreen>
+              } />
+              <Route path="prompt-ia" element={
+                <RequireScreen screenKey="prompt-ia"><PromptIA /></RequireScreen>
+              } />
+
+              <Route path="loan-notifications" element={
+                <RequireScreen screenKey="loan-notifications"><LoanNotifications /></RequireScreen>
+              } />
+
+              <Route path="account-state" element={
+                <RequireScreen screenKey="account-state"><AccountState /></RequireScreen>
               } />
             </Route>
 

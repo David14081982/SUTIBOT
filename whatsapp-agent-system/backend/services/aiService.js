@@ -79,18 +79,17 @@ function searchFAQFuse(userMessage, faqs) {
   // ▼ CAMBIO: keys ampliadas + threshold ajustado
   const fuse = new Fuse(faqs, {
     keys: [
-      { name: 'question', weight: 0.60 },
+      { name: 'question', weight: 0.75 },
       { name: 'topic',    weight: 0.25 },
-      { name: 'answer',   weight: 0.15 }, // NUEVO
     ],
-    threshold:        0.55, // era 0.4
+    threshold:        0.38,
     includeScore:     true,
-    minMatchCharLength: 3,
+    minMatchCharLength: 4,
     ignoreLocation:   true,
   });
 
   const results = fuse.search(userMessage);
-  if (results.length > 0 && results[0].score <= 0.55) {
+  if (results.length > 0 && results[0].score <= 0.38) {
     return {
       answer: results[0].item.answer,
       source: 'fuse_faq',
@@ -103,7 +102,7 @@ function searchFAQFuse(userMessage, faqs) {
   // CAMBIO: para preguntas cortas (≤5 palabras) basta 1 coincidencia de 4+ letras
   const msgWords  = userMessage.toLowerCase().split(/\s+/).filter(w => w.length >= 4);
   const isShort   = msgWords.length <= 5;
-  const minMatch  = isShort ? 1 : 2;
+  const minMatch  = isShort ? 2 : 2;
 
   for (const faq of faqs) {
     const faqWords = faq.question.toLowerCase().split(/\s+/).filter(w => w.length >= 4);
@@ -146,14 +145,13 @@ async function searchFAQWithAI(userMessage, faqs) {
   const ai = getClient();
   if (!ai) {
     // Sin API key → fallback más permisivo
-    console.warn('⚠️  OPENAI_API_KEY no configurada — usando Fuse fallback 0.65');
+    console.warn('⚠️  OPENAI_API_KEY no configurada — usando Fuse fallback estricto');
     const fuseFallback = new Fuse(faqs, {
       keys: [
-        { name: 'question', weight: 0.60 },
+        { name: 'question', weight: 0.75 },
         { name: 'topic',    weight: 0.25 },
-        { name: 'answer',   weight: 0.15 },
       ],
-      threshold:      0.65,
+      threshold:      0.42,
       includeScore:   true,
       ignoreLocation: true,
     });
@@ -185,10 +183,11 @@ async function searchFAQWithAI(userMessage, faqs) {
           content:
             `Eres un asistente que responde usando SOLO la base de conocimiento.\n\n` +
             `REGLAS:\n` +
-            `1. Responde con el número del FAQ y la respuesta exacta si hay coincidencia.\n` +
-            `2. Considera sinónimos: "rendimiento"/"tasa"/"interés" pueden ser lo mismo.\n` +
-            `3. Ignora errores ortográficos y variaciones de redacción.\n` +
-            `4. Si NO hay coincidencia semántica clara, responde: NO_ENCONTRADO\n\n` +
+            `1. Responde con el número del FAQ y la respuesta exacta solo si la coincidencia es del MISMO TEMA y la MISMA intención.\n` +
+            `2. Considera sinónimos cercanos, pero NO mezcles programas, fondos o trámites diferentes.\n` +
+            `3. Si la pregunta menciona un programa específico, y el FAQ trata otro tema, responde NO_ENCONTRADO.\n` +
+            `4. Ignora errores ortográficos y variaciones de redacción.\n` +
+            `5. Si NO hay coincidencia semántica clara, responde: NO_ENCONTRADO\n\n` +
             `BASE DE CONOCIMIENTO:\n${faqContext}\n\n` +
             `Formato si encontraste: FAQ_ID:[número] RESPUESTA:[respuesta exacta del FAQ]\n` +
             `Formato si no: NO_ENCONTRADO`,
@@ -223,14 +222,13 @@ async function searchFAQWithAI(userMessage, faqs) {
     return null;
 
   } catch (err) {
-    console.error(`❌ FAQ IA falló (${err.message}) — intentando Fuse fallback 0.60`);
+    console.error(`❌ FAQ IA falló (${err.message}) — intentando Fuse fallback estricto`);
     const fuseFallback = new Fuse(faqs, {
       keys: [
-        { name: 'question', weight: 0.60 },
+        { name: 'question', weight: 0.75 },
         { name: 'topic',    weight: 0.25 },
-        { name: 'answer',   weight: 0.15 },
       ],
-      threshold:      0.60,
+      threshold:      0.42,
       includeScore:   true,
       ignoreLocation: true,
     });

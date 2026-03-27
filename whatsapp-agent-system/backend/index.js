@@ -13,11 +13,12 @@ const apiRoutes               = require('./routes/api');
 const { connectWhatsApp, setIO } = require('./services/whatsappClient');
 const { startBirthdayCron, startFAQSyncCron } = require('./services/birthdayService');
 const { syncFAQFromSheets }   = require('./services/sheetsService');
+require('./services/loanNotificationService');
 
 const app    = express();
 const server = http.createServer(app);
 
-const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:3000';
+const FRONTEND_URL = process.env.FRONTEND_URL || 'http://187.124.231.196:3000';
 const PORT         = process.env.PORT || 3001;
 
 // ─── SOCKET.IO ───────────────────────────────────────────────────────────────
@@ -26,20 +27,16 @@ const io = new Server(server, {
     origin: FRONTEND_URL,
     credentials: true,
   },
+  pingTimeout: 60000,
+  pingInterval: 25000,
 });
 
-// FIX: Middleware de autenticación para Socket.IO con JWT.
-// Se requiere token válido para conectarse al socket. El QR se entrega
-// igualmente en el evento 'connection' dentro de whatsappClient (ver setIO),
-// por lo que no hay riesgo de perder el QR al exigir autenticación.
 io.use((socket, next) => {
   const token =
     socket.handshake.auth?.token ||
     socket.handshake.headers?.authorization?.replace('Bearer ', '');
 
-  if (!token) {
-    return next(new Error('Token de autenticación requerido'));
-  }
+  if (!token) return next(new Error('Token de autenticación requerido'));
 
   try {
     const { verifyToken } = require('./middleware/auth');
@@ -57,11 +54,7 @@ io.on('connection', (socket) => {
   });
 });
 
-// Inyectar io en requests de Express
-app.use((req, _res, next) => {
-  req.io = io;
-  next();
-});
+app.use((req, _res, next) => { req.io = io; next(); });
 
 // ─── SEGURIDAD ────────────────────────────────────────────────────────────────
 app.use(helmet({
@@ -69,18 +62,20 @@ app.use(helmet({
   contentSecurityPolicy: false,
 }));
 
+// Rate limit generoso — el panel hace muchas peticiones legítimas
 const globalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: 1000,
   message: { error: 'Demasiadas solicitudes. Intenta en 15 minutos.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
 app.use('/api', globalLimiter);
 
+// Login más restrictivo para evitar fuerza bruta
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  max: 20,
   message: { error: 'Demasiados intentos de login. Intenta en 15 minutos.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -102,6 +97,15 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
+// ─── MANEJO DE ERRORES NO CAPTURADOS ─────────────────────────────────────────
+// Evita que el proceso crashee por errores no manejados
+process.on('uncaughtException', (err) => {
+  console.error('❌ uncaughtException:', err.message);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('❌ unhandledRejection:', reason);
+});
+
 // ─── ARRANQUE ─────────────────────────────────────────────────────────────────
 async function bootstrap() {
   await initializeDatabase();
@@ -110,7 +114,7 @@ async function bootstrap() {
   try {
     await syncFAQFromSheets();
   } catch (e) {
-    console.warn('⚠️  FAQ sync inicial falló (¿credentials configurados?):', e.message);
+    console.warn('⚠️  FAQ sync inicial falló:', e.message);
   }
 
   startBirthdayCron();

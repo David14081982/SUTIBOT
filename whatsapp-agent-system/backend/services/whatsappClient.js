@@ -18,6 +18,7 @@ const { searchFAQWithAI, transcribeAudio, analyzePayStub, analyzeImage } = requi
 const { getOrCreateConversation, saveMessage, escalateToAgent, getConversationMessages } = require('./conversationService');
 const { handleFlow, clearState }                             = require('./flowService');
 const { db }                                                 = require('../models/database');
+const { isAccountStateRequest, handleAccountState }          = require('./accountStateService');
 
 // ─── RAG — import seguro ──────────────────────────────────────────────────────
 let _ragService = null;
@@ -46,6 +47,9 @@ function markProcessed(id) {
   setTimeout(() => processedMsgIds.delete(id), 5 * 60 * 1000);
 }
 
+// ─── Mapa en memoria: JID @lid completo → teléfono real ──────────────────────
+const _lidPhoneMap = new Map();
+
 function setIO(io) {
   ioInstance = io;
   io.on('connection', (socket) => {
@@ -73,6 +77,24 @@ function invalidateFAQCache() {
   _faqCache = null; _faqCacheTs = 0;
   console.log('🗑️  Caché FAQ invalidado');
 }
+
+function getProgramMatch(userText) {
+  if (!_ragService || typeof _ragService.matchProgramByName !== 'function') return null;
+  try {
+    const activePrograms = db.prepare(`
+      SELECT DISTINCT p.id, p.name
+      FROM programs p
+      JOIN documents d ON d.program_id = p.id
+      WHERE p.status = 'active'
+        AND d.full_text IS NOT NULL AND d.full_text != ''
+    `).all();
+    return _ragService.matchProgramByName(userText, activePrograms);
+  } catch (e) {
+    console.warn('[route] No se pudo resolver programa:', e.message);
+    return null;
+  }
+}
+
 
 // ─── Obtener historial reciente de la conversación ───────────────────────────
 // Retorna los últimos N mensajes como array [{role, content}] para pasar a OpenAI
@@ -125,14 +147,54 @@ function isClosingMessage(text) {
   });
 }
 
+// ─── Keywords: saludos ───────────────────────────────────────────────────────
+const GREETING_PATTERNS = [
+  /^(hola|holi|holis|ola|hi|hey|hello)\b/,
+  /^buenas?\s*(días?|dias?|tardes?|noches?|noche)?\b/,
+  /^(muy\s+)?buenas\b/,
+  /^buen\s*(día|dia)\b/,
+  /^(saludos|saludo)\b/,
+  /^(buenos\s+días?|buenos\s+dias?)\b/,
+  /^(buenas\s+tardes?)\b/,
+  /^(buenas\s+noches?)\b/,
+];
+function isGreeting(text) {
+  // Solo mensajes cortos (≤ 50 chars) que sean básicamente un saludo
+  const t = text.toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')  // quitar tildes
+    .replace(/[!¡?¿.,😊👋🙋]+/g, '')                   // quitar puntuación/emojis comunes
+    .trim();
+  if (t.length > 50) return false;
+  return GREETING_PATTERNS.some(re => re.test(t));
+}
+function getGreetingReply(text) {
+  const t = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (/tardes?/.test(t))  return `¡Buenas tardes! ¿En qué puedo ayudarte? 😊`;
+  if (/noches?/.test(t))  return `¡Buenas noches! ¿En qué puedo ayudarte? 😊`;
+  if (/d[ií]as?/.test(t)) return `¡Buenos días! ¿En qué puedo ayudarte? 😊`;
+  return `¡Hola! ¿En qué puedo ayudarte? 😊`;
+}
+
 // ─── Keywords: doble descuento ───────────────────────────────────────────────
 const DOUBLE_DISCOUNT_KEYWORDS = [
   'doble descuento','doble cobro','me descontaron dos veces',
   'descuento duplicado','cobro doble','dos descuentos',
   'me cobraron dos veces','descuento repetido','dos cobros',
+  'me descontaron','me han descontado','me cobran de mas',
+  'me estan descontando','descuento incorrecto','cobro incorrecto',
+  'descuento equivocado','me quitaron','me siguen descontando',
+  'descuento extra','cobro extra','cargo extra','cargo incorrecto',
+  'descuento de mas','me descontaron mal','error en mi descuento',
+  'error en mi cobro','problema con mi descuento','problema con mi cobro',
 ];
 function isDoubleDiscountCase(text) {
-  return DOUBLE_DISCOUNT_KEYWORDS.some(kw => text.toLowerCase().includes(kw));
+  const t = text.toLowerCase();
+  if (DOUBLE_DISCOUNT_KEYWORDS.some(kw => t.includes(kw))) return true;
+  if (/me (han |han vuelto a |volvieron a )?descontado/.test(t)) return true;
+  if (/(descuento|cobro|descuentos|cobros).{0,30}(veces|vez|ocasiones)/.test(t)) return true;
+  if (/\d+\s*(veces|vez|ocasiones).{0,30}(descuento|cobro|descontado|cobrado)/.test(t)) return true;
+  if (/(descuento|cobro|descontado|cobrado).{0,30}\d+\s*(veces|vez|ocasiones)/.test(t)) return true;
+  return false;
 }
 
 // ─── Talones de pago ─────────────────────────────────────────────────────────
@@ -187,6 +249,28 @@ async function connectWhatsApp() {
     });
 
     sock.ev.on('creds.update', saveCreds);
+
+    // ── Mapear @lid → teléfono real ─────────────────────────────────────────
+    // Baileys emite este evento al sincronizar contactos (conexión inicial y
+    // cuando llegan nuevos contactos). Cada objeto puede tener:
+    //   c.id  = "5216xxxxxxxxx@s.whatsapp.net"  (teléfono real)
+    //   c.lid = "xxxxxxxxxxx@lid"                (ID interno de WhatsApp)
+    sock.ev.on('contacts.upsert', (contacts) => {
+      for (const c of contacts) {
+        if (
+          c.id  && c.id.endsWith('@s.whatsapp.net') &&
+          c.lid && c.lid.endsWith('@lid')
+        ) {
+          const realPhone = c.id.replace('@s.whatsapp.net', '').replace(/[^0-9]/g, '');
+          if (!realPhone) continue;
+          _lidPhoneMap.set(c.lid, realPhone);
+          // Persistir en BD para sobrevivir reinicios
+          try {
+            db.prepare("UPDATE contacts SET lid=? WHERE phone=?").run(c.lid, realPhone);
+          } catch(e) { /* columna puede no existir aún en BD vieja */ }
+        }
+      }
+    });
 
     sock.ev.on('connection.update', async (update) => {
       const { connection, lastDisconnect, qr } = update;
@@ -253,9 +337,29 @@ async function handleIncomingMessage(msg) {
   const remoteJid = msg.key.remoteJid || '';
   if (remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') return;
 
-  const phone    = remoteJid.replace('@s.whatsapp.net','').replace('@lid','').replace(/[^0-9]/g,'');
+  let phone = remoteJid.replace('@s.whatsapp.net','').replace('@lid','').replace(/[^0-9]/g,'');
   if (!phone) return;
+
+  // ── Resolver @lid → teléfono real ────────────────────────────────────────
+  // WhatsApp usa JIDs @lid en lugar de @s.whatsapp.net para algunos contactos.
+  // Sin resolver, el número extraído es un ID interno (ej. 227985588285441)
+  // que jamás coincide con el teléfono registrado en Sheets.
+  if (remoteJid.endsWith('@lid')) {
+    const resolved = _lidPhoneMap.get(remoteJid) || (() => {
+      try {
+        return db.prepare('SELECT phone FROM contacts WHERE lid=?').get(remoteJid)?.phone || null;
+      } catch(e) { return null; }
+    })();
+    if (resolved) {
+      console.log(`[lid] Resolviendo ${remoteJid} → ${resolved}`);
+      phone = resolved;
+    } else {
+      console.warn(`[lid] No se pudo resolver ${remoteJid} — usando ID interno`);
+    }
+  }
   const pushName = msg.pushName || phone;
+  // Guardar JID original para poder responder correctamente
+  const originalJid = remoteJid;
 
   const msgType   = Object.keys(msg.message || {})[0];
   let text        = '';
@@ -303,6 +407,8 @@ async function handleIncomingMessage(msg) {
   console.log(`📩 ${pushName}: ${isImage ? `[Imagen]${text ? ` "${text}"` : ''}` : text}`);
 
   const conv           = getOrCreateConversation(phone, pushName);
+  // Actualizar JID real del contacto
+  try { db.prepare("UPDATE contacts SET jid=? WHERE phone=?").run(originalJid, phone); } catch(e) {}
   const displayContent = isAudio ? `🎤 [Audio]: ${text}` : isImage ? `🖼️ [Imagen]${text ? `: ${text}` : ''}` : text;
   const savedMsg       = saveMessage({ conversationId: conv.id, senderType: 'user', content: displayContent });
   emit('message:new', { conversationId: conv.id, message: savedMsg, conversation: conv });
@@ -325,6 +431,21 @@ async function handleIncomingMessage(msg) {
     return;
   }
 
+  // ── Estado de cuenta ──────────────────────────────────────────────────────
+  if (isAccountStateRequest(text)) {
+    await handleAccountState(
+      conv,
+      remoteJid,
+      phone,
+      (jid, msg)  => sendMessageToJid(jid, msg),
+      (data)      => saveMessage(data),
+      (evt, data) => emit(evt, data),
+      (convId)    => escalateToAgent(convId)
+    );
+    return;
+  }
+  // ─────────────────────────────────────────────────────────────────────────
+
   // ── Flujo de préstamos multi-turno ────────────────────────────────────────
   const flowResult = await handleFlow(conv, text);
   if (flowResult.handled) {
@@ -332,6 +453,16 @@ async function handleIncomingMessage(msg) {
     saveMessage({ conversationId: conv.id, senderType: 'bot', content: flowResult.reply });
     emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: flowResult.reply } });
     console.log(`🔀 Flujo préstamos activo #${conv.id}`);
+    return;
+  }
+
+  // ── Saludo ────────────────────────────────────────────────────────────────
+  if (isGreeting(text)) {
+    const reply = getGreetingReply(text);
+    await sendMessageToJid(remoteJid, reply);
+    saveMessage({ conversationId: conv.id, senderType: 'bot', content: reply });
+    emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: reply } });
+    console.log(`👋 Saludo detectado — conv #${conv.id}`);
     return;
   }
 
@@ -371,14 +502,19 @@ async function handleIncomingMessage(msg) {
       emit('conversation:updated', { conversationId: conv.id });
       console.log(`ℹ️  Conv #${conv.id} ya en espera — sin re-escalar`);
     } else {
-      // Primera vez sin respuesta — escalar
+      // Primera vez sin respuesta — escalar con asignación automática
       const updatedConv = escalateToAgent(conv.id, text);
       const transferMsg = getConfig('transfer_message') ||
         'Para darte una mejor solución, te voy a conectar con un asesor especializado.';
       await sendMessageToJid(remoteJid, transferMsg);
       saveMessage({ conversationId: conv.id, senderType: 'bot', content: transferMsg });
       emit('conversation:escalated', { conversationId: conv.id, conversation: updatedConv });
-      console.log(`🔔 Conv #${conv.id} escalada`);
+      if (updatedConv.assigned_to) {
+        emit('conversation:assigned', { conversationId: conv.id, conversation: updatedConv, agentId: updatedConv.assigned_to });
+        console.log(`🔔 Conv #${conv.id} escalada y asignada a: ${updatedConv.agent_name}`);
+      } else {
+        console.log(`🔔 Conv #${conv.id} escalada → en espera (sin agentes disponibles)`);
+      }
     }
   }
 }
@@ -388,8 +524,27 @@ async function handleIncomingMessage(msg) {
 // Retorna: { text, source, media_url?, media_type?, media_caption? } | null
 // ─────────────────────────────────────────────────────────────────────────────
 async function findBestResponse(conversationId, userText) {
-  // 1. FAQ (Fuse.js + OpenAI)
-  const faqs     = getCachedFAQ();
+  const history = getRecentHistory(conversationId, 6);
+  const matchedProgram = getProgramMatch(userText);
+
+  // 1. Si hay programa explícito, intentar primero RAG y saltarse FAQ
+  if (_ragService && matchedProgram) {
+    try {
+      const ragAnswer = await _ragService.searchRAG(userText, getBotName(), history);
+      if (ragAnswer) {
+        console.log(`[route] programa detectado: ${matchedProgram.name} → RAG prioritario`);
+        return { text: ragAnswer, source: 'rag_program' };
+      }
+      console.log(`[route] programa detectado: ${matchedProgram.name} → sin respuesta RAG`);
+      return null;
+    } catch(err) {
+      console.error('[RAG] Error:', err.message);
+      return null;
+    }
+  }
+
+  // 2. FAQ para preguntas no ancladas a un programa específico
+  const faqs      = getCachedFAQ();
   const faqResult = await searchFAQWithAI(userText, faqs);
   if (faqResult) {
     return {
@@ -401,11 +556,9 @@ async function findBestResponse(conversationId, userText) {
     };
   }
 
-  // 2. RAG con historial de conversación
+  // 3. RAG general
   if (_ragService) {
     try {
-      // Pasar los últimos 6 mensajes como contexto
-      const history = getRecentHistory(conversationId, 6);
       const ragAnswer = await _ragService.searchRAG(userText, getBotName(), history);
       if (ragAnswer) {
         return { text: ragAnswer, source: 'rag' };
@@ -547,15 +700,20 @@ async function sendFAQMedia(jid, filePath, mediaType, caption) {
 async function sendMessage(phone, text) {
   if (!phone) return false;
   const clean = String(phone).replace(/[^0-9]/g, '');
-  let jids = [];
-  if      (clean.length === 13 && clean.startsWith('521')) jids = [`${clean}@s.whatsapp.net`, `52${clean.slice(3)}@s.whatsapp.net`];
-  else if (clean.length === 12 && clean.startsWith('52'))  jids = [`${clean}@s.whatsapp.net`, `521${clean.slice(2)}@s.whatsapp.net`];
-  else if (clean.length === 10)                            jids = [`521${clean}@s.whatsapp.net`, `52${clean}@s.whatsapp.net`];
-  else                                                     jids = [`${clean}@s.whatsapp.net`];
-
-  for (const jid of jids) {
-    if (await sendMessageToJid(jid, text)) return true;
-  }
+  // Buscar el JID real guardado cuando el usuario escribió
+  try {
+    const contact = db.prepare('SELECT jid FROM contacts WHERE phone=?').get(clean);
+    if (contact && contact.jid) {
+      if (await sendMessageToJid(contact.jid, text)) return true;
+    }
+  } catch(e) {}
+  // Fallback: construir JID por formato
+  let preferredJid;
+  if      (clean.length === 13 && clean.startsWith('521')) preferredJid = `${clean}@s.whatsapp.net`;
+  else if (clean.length === 12 && clean.startsWith('52'))  preferredJid = `${clean}@s.whatsapp.net`;
+  else if (clean.length === 10)                            preferredJid = `521${clean}@s.whatsapp.net`;
+  else                                                     preferredJid = `${clean}@s.whatsapp.net`;
+  if (await sendMessageToJid(preferredJid, text)) return true;
   console.error(`❌ Todos los formatos fallaron: ${clean}`);
   return false;
 }

@@ -8,7 +8,7 @@ import {
   Send, Bot, UserCheck, CheckCheck, AlertTriangle,
   Search, ChevronRight, Inbox, Trash2, X,
 } from 'lucide-react';
-import { formatDistanceToNow } from 'date-fns';
+import { format, isToday } from 'date-fns';
 import { es } from 'date-fns/locale';
 
 const STATUS = {
@@ -21,9 +21,16 @@ const STATUS = {
 // ─── Item de conversación en la lista ─────────────────────────────────────────
 function ConvItem({ conv, selected, onClick }) {
   const s = STATUS[conv.status] || STATUS.bot;
-  const time = conv.last_message_time
-    ? formatDistanceToNow(new Date(conv.last_message_time), { addSuffix: true, locale: es })
-    : '';
+  const time = (() => {
+    if (!conv.last_message_time) return '';
+    // SQLite datetime('now') retorna UTC sin indicador de zona ("2026-03-26 14:32:05").
+    // Convertir a ISO 8601 UTC explícito para que JS lo interprete correctamente.
+    const raw = conv.last_message_time;
+    const d = new Date(raw.includes('T') ? raw : raw.replace(' ', 'T') + 'Z');
+    if (isNaN(d.getTime())) return '';
+    if (isToday(d)) return format(d, 'HH:mm');
+    return format(d, 'EEE HH:mm', { locale: es }).replace(/\./g, '');
+  })();
   return (
     <button onClick={onClick}
       className={clsx(
@@ -180,7 +187,15 @@ export default function Conversations() {
   // ── Carga de datos ───────────────────────────────────────────────────────────
   const loadConvs = useCallback(async () => {
     const { data } = await API.get('/conversations');
-    setConvs(data);
+    // Deduplicar por contact_id: el backend retorna ordenado por updated_at DESC,
+    // por lo que el primer registro de cada contacto es siempre el más reciente.
+    const seen = new Set();
+    const deduped = data.filter(conv => {
+      if (seen.has(conv.contact_id)) return false;
+      seen.add(conv.contact_id);
+      return true;
+    });
+    setConvs(deduped);
   }, []);
 
   const loadMsgs = useCallback(async id => {
@@ -222,7 +237,6 @@ export default function Conversations() {
     setSending(true);
     try {
       const { data } = await API.post(`/conversations/${selected.id}/messages`, { content: reply });
-      setMessages(m => [...m, data]);
       setReply('');
     } finally { setSending(false); }
   }
@@ -447,7 +461,7 @@ export default function Conversations() {
           </div>
 
           {/* Input de respuesta */}
-          {(selected.status === 'active' && selected.assigned_to === user?.id) || isAdmin
+          {(selected.status === 'active' && (selected.assigned_to === user?.id || selected.assigned_to === null)) || isAdmin
             ? (
               <form onSubmit={handleSend}
                 className="flex items-end gap-3 p-4 border-t border-surface-border bg-surface-card">

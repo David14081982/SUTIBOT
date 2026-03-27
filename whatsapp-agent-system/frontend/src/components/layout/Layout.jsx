@@ -6,10 +6,10 @@ import { useSocket } from '../../store/SocketContext';
 import API from '../../lib/api';
 const API_BASE = process.env.REACT_APP_API_URL || 'http://localhost:3001/api';
 import {
-  MessageSquare, BarChart2, Users, BookOpen,
+  MessageSquare, BarChart2, Users, BookOpen, Cpu,
   LogOut, Wifi, WifiOff, QrCode, Bell, Gift,
   Bot, ChevronLeft, ChevronRight, Settings, DollarSign,
-  Database,
+  Database, BellRing, ReceiptText,
 } from 'lucide-react';
 import clsx from 'clsx';
 
@@ -21,14 +21,16 @@ import clsx from 'clsx';
 const NAV = [
   { to: '/',               icon: MessageSquare, label: 'Conversaciones', exact: true,  screenKey: 'conversations' },
   { to: '/metrics',        icon: BarChart2,     label: 'Métricas',                     screenKey: 'metrics'       },
-  { to: '/agents',         icon: Users,         label: 'Agentes',        adminOnly: true                          },
-  { to: '/faq',            icon: BookOpen,      label: 'FAQ',                           screenKey: 'faq'           },
-  { to: '/prestamos',      icon: DollarSign,    label: 'Préstamos',      adminOnly: true                          },
-  { to: '/birthdays',      icon: Gift,          label: 'Cumpleaños',                   screenKey: 'birthdays'     },
-  { to: '/whatsapp',       icon: QrCode,        label: 'WhatsApp',                     screenKey: 'whatsapp'      },
-  // ── NUEVO: Base de Conocimiento (RAG) — solo admin ──
-  { to: '/knowledge-base', icon: Database,      label: 'Base de Conocimiento', adminOnly: true                   },
-  { to: '/settings',       icon: Settings,      label: 'Configuración',  adminOnly: true                          },
+  { to: '/agents',              icon: Users,      label: 'Agentes',              screenKey: 'agents'             },
+  { to: '/faq',                 icon: BookOpen,   label: 'FAQ',                  screenKey: 'faq'                },
+  { to: '/prestamos',           icon: DollarSign, label: 'Préstamos',            screenKey: 'prestamos'          },
+  { to: '/loan-notifications',  icon: BellRing,     label: 'Notif. Préstamos',     screenKey: 'loan-notifications' },
+  { to: '/account-state',       icon: ReceiptText,  label: 'Estado de Cuenta',     screenKey: 'account-state'      },
+  { to: '/birthdays',           icon: Gift,         label: 'Cumpleaños',           screenKey: 'birthdays'          },
+  { to: '/whatsapp',            icon: QrCode,     label: 'WhatsApp',             screenKey: 'whatsapp'           },
+  { to: '/knowledge-base',      icon: Database,   label: 'Base de Conocimiento', screenKey: 'knowledge-base'     },
+  { to: '/prompt-ia',           icon: Cpu,        label: 'Prompt IA',            screenKey: 'prompt-ia'          },
+  { to: '/settings',            icon: Settings,   label: 'Configuración',        screenKey: 'settings'           },
 ];
 
 export default function Layout() {

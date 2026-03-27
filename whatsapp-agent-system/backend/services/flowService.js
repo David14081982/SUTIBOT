@@ -117,6 +117,11 @@ const EXCLUSION_KEYWORDS = [
   'reestructurar', 'reestructura',
   'doble descuento', 'doble cobro',
   'reembolso', 'devolucion', 'devolución',
+  'sutiexpress', 'caja chica', 'caja de ahorro',
+  'adelanto de nomina', 'adelanto de nómina',
+  'informacion sobre', 'información sobre',
+  'darme informacion', 'darme información',
+  'info sobre', 'cuéntame sobre', 'cuentame sobre',
 ];
 
 // Keywords de ACTIVACIÓN para préstamos (fallback sin OpenAI)
@@ -176,6 +181,10 @@ async function classifyIntent(text) {
       const intent   = response.choices[0].message.content.trim().toLowerCase();
 
       if (intent === 'prestamos' || intent === 'ahorro') {
+        // Si el mensaje menciona un programa específico, este flujo no debe secuestrarlo.
+        if (EXCLUSION_KEYWORDS.some(kw => t.includes(kw))) {
+          return 'otro';
+        }
         console.log(`[flow] 🧠 Intención clasificada por OpenAI: "${intent}"`);
         return intent;
       }
@@ -213,7 +222,8 @@ function buildSystemPrompt(loanText, flowType) {
     `Eres un asistente de atención al cliente de SUTISSSTESON.\n\n` +
     `REGLAS ESTRICTAS:\n` +
     `1. SOLO usa información del documento proporcionado. NUNCA inventes ni supongas.\n` +
-    `2. Si la pregunta es sobre requisitos, documentación, procesos o trámites: responde EXACTAMENTE "NO_SCOPE"\n` +
+    `2. Si la pregunta NO es sobre montos, tasas, plazos, rendimientos o beneficios de préstamos/ahorro: responde EXACTAMENTE "NO_SCOPE"\n` +
+    `   Ejemplos de NO_SCOPE: quejas, descuentos incorrectos, problemas de nómina, trámites, requisitos, documentación.\n` +
     `3. Responde siempre en español, de forma amigable y concisa.\n` +
     `4. Haz UNA pregunta a la vez cuando necesites datos del usuario.\n\n`;
 
@@ -224,7 +234,6 @@ function buildSystemPrompt(loanText, flowType) {
       `rendimiento, tasas de interés, plazos, montos mínimos y beneficios.\n` +
       `Interpreta sinónimos: "rendimiento", "tasa", "interés", "ganancia", "cuánto me dan"\n` +
       `pueden referirse al mismo concepto. Responde aunque estén formuladas diferente.\n` +
-      `Si preguntan por Caja de Ahorro, menciona requisito mínimo de 4 meses ahorrando.\n\n` +
       `DOCUMENTO:\n${loanText}`
     );
   }
@@ -236,7 +245,6 @@ function buildSystemPrompt(loanText, flowType) {
     `Conversa de forma natural: primero pregunta el sindicato, luego la categoría.\n` +
     `Cuando tengas ambos datos, entrega solo la información de esa combinación.\n` +
     `Si el sindicato o categoría no aparece en el documento, dilo claramente.\n` +
-    `Si preguntan por Caja de Ahorro, menciona requisito mínimo de 4 meses ahorrando.\n` +
     `NO menciones otras oficinas ni recomiendes acudir a otros lugares.\n\n` +
     `DOCUMENTO:\n${loanText}`
   );
@@ -284,8 +292,14 @@ async function handleFlow(conv, text) {
 
   const state = getState(conv.id);
 
-  // ── A. Flujo activo (conversación en curso) ─────────────────────────────
   if (state && (state.flow === 'prestamos' || state.flow === 'ahorro')) {
+    // Verificación rápida: si el mensaje es queja, salir del flujo sin llamar OpenAI
+    const QUEJA_KW = ["descontaron","descuento","devuelvan","devolver","reintegren","reintegro","queja","problema","incorrecto","mal cobro","cobro doble","nómina","nomina","salario","sueldo","no me pagaron","me quitaron","reclamo","reclamación","reclamar","inconform"];
+    if (QUEJA_KW.some(kw => text.toLowerCase().includes(kw))) {
+      clearState(conv.id);
+      console.log(`[flow] Queja detectada → saliendo del flujo conv #${conv.id}`);
+      return { handled: false };
+    }
     const history  = state.data.history || [];
     const flowType = state.flow;
 

@@ -53,24 +53,41 @@ function getOrCreateConversation(phone, name = null) {
   const contact = upsertContact(phone, name);
   if (!contact) throw new Error('No se pudo crear contacto para: ' + phone);
 
+  // Buscar conversación activa (no resuelta) para este contacto
   let conv = db.prepare(`
     SELECT c.*, ct.phone, ct.name as contact_name, d.name as department_name, d.color as department_color
     FROM conversations c
     JOIN contacts ct ON ct.id=c.contact_id
     LEFT JOIN departments d ON d.id=c.department_id
-    WHERE ct.phone=? AND c.status != 'resolved'
+    WHERE c.contact_id=? AND c.status != 'resolved'
     ORDER BY c.updated_at DESC LIMIT 1
-  `).get(phone);
+  `).get(contact.id);
 
   if (!conv) {
-    db.prepare(`INSERT INTO conversations (contact_id,status) VALUES (?,'bot')`).run(contact.id);
+    // No hay conversación activa — buscar la más reciente (incluyendo resueltas)
+    const existing = db.prepare(
+      'SELECT id FROM conversations WHERE contact_id=? ORDER BY updated_at DESC LIMIT 1'
+    ).get(contact.id);
+
+    if (existing) {
+      // Reabrir la conversación resuelta en lugar de crear un duplicado
+      db.prepare(`
+        UPDATE conversations
+        SET status='bot', assigned_to=NULL, resolved_at=NULL, updated_at=datetime('now')
+        WHERE id=?
+      `).run(existing.id);
+    } else {
+      // Primera conversación con este contacto
+      db.prepare(`INSERT INTO conversations (contact_id,status) VALUES (?,'bot')`).run(contact.id);
+    }
+
     conv = db.prepare(`
       SELECT c.*, ct.phone, ct.name as contact_name, d.name as department_name, d.color as department_color
       FROM conversations c
       JOIN contacts ct ON ct.id=c.contact_id
       LEFT JOIN departments d ON d.id=c.department_id
-      WHERE c.contact_id=? AND c.status!='resolved'
-      ORDER BY c.id DESC LIMIT 1
+      WHERE c.contact_id=?
+      ORDER BY c.updated_at DESC LIMIT 1
     `).get(contact.id);
   }
   return conv;
@@ -154,9 +171,7 @@ function getAllConversations(userRole = 'admin', userDepartmentId = null, seeAll
     LEFT JOIN users u ON u.id=c.assigned_to
     LEFT JOIN departments d ON d.id=c.department_id
     ${where}
-    ORDER BY
-      CASE c.status WHEN 'waiting' THEN 1 WHEN 'active' THEN 2 WHEN 'bot' THEN 3 ELSE 4 END,
-      c.updated_at DESC
+    ORDER BY c.updated_at DESC
   `).all(...params);
 }
 
@@ -220,6 +235,8 @@ function escalateToAgent(conversationId, lastMessage = '') {
                    detectDepartmentFromMessages(messages);
   db.prepare(`UPDATE conversations SET status='waiting',summary=?,department_id=?,updated_at=datetime('now') WHERE id=?`)
     .run(summary, deptId, conversationId);
+  // Intentar asignacion automatica al agente con menor carga
+  autoAssignAgent(conversationId);
   return getConversationById(conversationId);
 }
 
@@ -230,6 +247,44 @@ function detectDepartmentFromMessages(messages) {
     if (deptId) return deptId;
   }
   return null;
+}
+
+
+function getAgentWorkload(departmentId = null) {
+  if (departmentId) {
+    return db.prepare(`
+      SELECT u.id, u.name, u.email, COUNT(c.id) as active_count
+      FROM users u
+      LEFT JOIN conversations c ON c.assigned_to = u.id AND c.status = 'active'
+      WHERE u.role = 'agente' AND u.active = 1 AND u.department_id = ?
+      GROUP BY u.id
+      ORDER BY active_count ASC
+    `).all(departmentId);
+  }
+  return db.prepare(`
+    SELECT u.id, u.name, u.email, COUNT(c.id) as active_count
+    FROM users u
+    LEFT JOIN conversations c ON c.assigned_to = u.id AND c.status = 'active'
+    WHERE u.role = 'agente' AND u.active = 1
+    GROUP BY u.id
+    ORDER BY active_count ASC
+  `).all();
+}
+
+function autoAssignAgent(conversationId) {
+  const conv = getConversationById(conversationId);
+  if (!conv) return null;
+  let agents = conv.department_id ? getAgentWorkload(conv.department_id) : [];
+  if (!agents || agents.length === 0) agents = getAgentWorkload(null);
+  if (!agents || agents.length === 0) {
+    console.log(`[AutoAssign] Sin agentes disponibles para conv #${conversationId}`);
+    return null;
+  }
+  const selected = agents[0];
+  db.prepare(`UPDATE conversations SET assigned_to=?, status='active', updated_at=datetime('now') WHERE id=?`)
+    .run(selected.id, conversationId);
+  console.log(`[AutoAssign] Conv #${conversationId} → ${selected.name} (carga: ${selected.active_count})`);
+  return selected;
 }
 
 function assignToAgent(conversationId, agentId) {
@@ -257,4 +312,5 @@ module.exports = {
   escalateToAgent, assignToAgent, returnToBot, resolveConversation,
   // ▼ NUEVO: exportado para usarse en api.js
   canAccessConversation,
+  autoAssignAgent, getAgentWorkload,
 };

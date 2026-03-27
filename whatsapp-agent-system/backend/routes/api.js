@@ -12,6 +12,7 @@ const { generateToken, authMiddleware, adminOnly } = require('../middleware/auth
 const upload                                       = require('../middleware/upload');
 const { invalidateFAQCache }                       = require('../services/whatsappClient');
 const { getLoanConfigText, setLoanConfigText }     = require('../services/flowService');
+const { reloadKeywords }                           = require('../services/accountStateService');
 const multer = require('multer');
 
 // Multer para íconos de plataforma
@@ -661,5 +662,250 @@ router.post('/documents/:id/reprocess', authMiddleware, adminOnly, async (req, r
 });
 
 // ─── FIN BASE DE CONOCIMIENTO ─────────────────────────────────────────────────
+
+// ─── NOTIFICACIONES DE PRÉSTAMOS ──────────────────────────────────────────────
+const {
+  syncAndSendLoanNotifications,
+  getPendingLoans,
+  getLoanNotificationLog,
+  getLoanNotificationStats,
+  pauseLoanNotifications,
+  resumeLoanNotifications,
+  isPaused: isLoansPaused,
+  getLoanTemplate,
+  saveLoanTemplate,
+} = require('../services/loanNotificationService');
+
+// GET /api/loans/pending — lista de préstamos pendientes de notificar
+router.get('/loans/pending', authMiddleware, adminOnly, async (_req, res) => {
+  try {
+    const pending = await getPendingLoans();
+    const paused  = isLoansPaused();
+    res.json({ pending, paused });
+  } catch(e) {
+    console.error('[loans/pending]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error interno al cargar préstamos pendientes' });
+  }
+});
+
+// POST /api/loans/sync-and-send — enviar todos los pendientes
+router.post('/loans/sync-and-send', authMiddleware, adminOnly, async (_req, res) => {
+  try {
+    const result = await syncAndSendLoanNotifications({ sendToAll: true });
+    res.json(result);
+  } catch(e) {
+    console.error('[loans/sync-and-send]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error interno al enviar notificaciones' });
+  }
+});
+
+// POST /api/loans/send-selected — enviar IDs específicos
+router.post('/loans/send-selected', authMiddleware, adminOnly, async (req, res) => {
+  const { ids } = req.body;
+  if (!Array.isArray(ids) || ids.length === 0)
+    return res.status(400).json({ error: 'ids debe ser un array no vacío' });
+  try {
+    const result = await syncAndSendLoanNotifications({ specificIds: ids });
+    res.json(result);
+  } catch(e) {
+    console.error('[loans/send-selected]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error interno al enviar notificaciones' });
+  }
+});
+
+// POST /api/loans/pause
+router.post('/loans/pause', authMiddleware, adminOnly, (_req, res) => {
+  try {
+    res.json(pauseLoanNotifications());
+  } catch(e) {
+    console.error('[loans/pause]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al pausar notificaciones' });
+  }
+});
+
+// POST /api/loans/resume
+router.post('/loans/resume', authMiddleware, adminOnly, (_req, res) => {
+  try {
+    res.json(resumeLoanNotifications());
+  } catch(e) {
+    console.error('[loans/resume]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al reanudar notificaciones' });
+  }
+});
+
+// GET /api/loans/log
+router.get('/loans/log', authMiddleware, adminOnly, (_req, res) => {
+  try {
+    res.json(getLoanNotificationLog(100));
+  } catch(e) {
+    console.error('[loans/log]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar historial' });
+  }
+});
+
+// GET /api/loans/stats
+router.get('/loans/stats', authMiddleware, adminOnly, (_req, res) => {
+  try {
+    res.json(getLoanNotificationStats());
+  } catch(e) {
+    console.error('[loans/stats]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar estadísticas' });
+  }
+});
+
+// GET /api/loans/template — obtener plantilla de mensaje
+router.get('/loans/template', authMiddleware, adminOnly, (_req, res) => {
+  try {
+    res.json({ template: getLoanTemplate() });
+  } catch(e) {
+    console.error('[loans/template GET]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar plantilla' });
+  }
+});
+
+// PUT /api/loans/template — guardar plantilla de mensaje
+router.put('/loans/template', authMiddleware, adminOnly, (req, res) => {
+  const { template } = req.body;
+  if (typeof template !== 'string' || !template.trim())
+    return res.status(400).json({ error: 'El campo template es requerido' });
+  try {
+    res.json(saveLoanTemplate(template));
+  } catch(e) {
+    console.error('[loans/template PUT]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al guardar plantilla' });
+  }
+});
+
+// ─── ESTADO DE CUENTA — KEYWORDS ──────────────────────────────────────────────
+
+const DEFAULT_ACCOUNT_STATE_KEYWORDS = [
+  'estado de cuenta', 'estado cuenta', 'esto de cuenta',
+  'ésto de cuenta', 'estdo de cuenta', 'como voy',
+  'cómo voy', 'cuanto debo', 'cuánto debo', 'mis pagos',
+  'ver mis pagos', 'mis abonos', 'saldo pendiente',
+  'cuotas pendientes', 'historial de pagos',
+  'estado del prestamo', 'estado del préstamo',
+  'mis adeudos', 'ver mis adeudos', 'estadito',
+  'cuanto me falta', 'cuánto me falta',
+];
+
+// GET /api/account-state/keywords
+router.get('/account-state/keywords', authMiddleware, (req, res) => {
+  try {
+    const row = db.prepare("SELECT value FROM system_config WHERE key='account_state_keywords'").get();
+    const keywords = row && row.value
+      ? JSON.parse(row.value)
+      : DEFAULT_ACCOUNT_STATE_KEYWORDS;
+    res.json({ keywords });
+  } catch(e) {
+    console.error('[account-state/keywords GET]', e.message || e);
+    res.status(500).json({ error: 'Error al cargar keywords' });
+  }
+});
+
+// PUT /api/account-state/keywords
+router.put('/account-state/keywords', authMiddleware, (req, res) => {
+  const { keywords } = req.body;
+  if (!Array.isArray(keywords))
+    return res.status(400).json({ error: 'keywords debe ser un array' });
+  if (keywords.length > 200)
+    return res.status(400).json({ error: 'Máximo 200 keywords permitidas' });
+  for (const kw of keywords) {
+    if (typeof kw !== 'string' || !kw.trim())
+      return res.status(400).json({ error: 'Cada keyword debe ser un string no vacío' });
+    if (kw.length > 100)
+      return res.status(400).json({ error: `Keyword demasiado larga (máx 100 chars): "${kw.slice(0, 30)}..."` });
+  }
+  try {
+    const exists = db.prepare("SELECT id FROM system_config WHERE key='account_state_keywords'").get();
+    if (exists) {
+      db.prepare("UPDATE system_config SET value=?, updated_at=datetime('now') WHERE key='account_state_keywords'").run(JSON.stringify(keywords));
+    } else {
+      db.prepare("INSERT INTO system_config (key, value) VALUES ('account_state_keywords', ?)").run(JSON.stringify(keywords));
+    }
+    reloadKeywords();
+    res.json({ ok: true, keywords });
+  } catch(e) {
+    console.error('[account-state/keywords PUT]', e.message || e);
+    res.status(500).json({ error: 'Error al guardar keywords' });
+  }
+});
+
+// ─── PERMISOS DE PANTALLAS ────────────────────────────────────────────────────
+const SYSTEM_SCREENS = [
+  { key: 'conversations',     label: 'Conversaciones'      },
+  { key: 'metrics',           label: 'Métricas'            },
+  { key: 'agents',            label: 'Agentes'             },
+  { key: 'faq',               label: 'FAQ'                 },
+  { key: 'prestamos',         label: '$ Préstamos'         },
+  { key: 'loan-notifications',label: 'Notif. Préstamos'    },
+  { key: 'account-state',     label: 'Estado de Cuenta'   },
+  { key: 'birthdays',         label: 'Cumpleaños'          },
+  { key: 'whatsapp',          label: 'WhatsApp'            },
+  { key: 'knowledge-base',    label: 'Base de Conocimiento'},
+  { key: 'prompt-ia',         label: 'Prompt IA'           },
+  { key: 'settings',          label: 'Configuración'       },
+];
+
+function getScreensForUser(userId) {
+  const rows = db.prepare(
+    'SELECT screen_key, allowed FROM agent_screen_permissions WHERE user_id = ?'
+  ).all(userId);
+  const map = {};
+  rows.forEach(r => { map[r.screen_key] = r.allowed === 1; });
+  return SYSTEM_SCREENS.map(s => ({
+    key:     s.key,
+    label:   s.label,
+    allowed: map[s.key] !== undefined ? map[s.key] : true,
+  }));
+}
+
+// GET /api/screen-permissions/my — permisos del usuario autenticado
+router.get('/screen-permissions/my', authMiddleware, (req, res) => {
+  try {
+    const screens = getScreensForUser(req.user.id);
+    res.json({ screens });
+  } catch(e) {
+    console.error('[screen-permissions/my]', e.message || e);
+    res.status(500).json({ error: 'Error al cargar permisos' });
+  }
+});
+
+// GET /api/screen-permissions/:userId — permisos de un agente (solo admin)
+router.get('/screen-permissions/:userId', authMiddleware, adminOnly, (req, res) => {
+  try {
+    const userId = parseInt(req.params.userId, 10);
+    if (!userId) return res.status(400).json({ error: 'userId inválido' });
+    const user = db.prepare('SELECT id, role FROM users WHERE id = ?').get(userId);
+    if (!user) return res.status(404).json({ error: 'Agente no encontrado' });
+    const screens = getScreensForUser(userId);
+    res.json({ screens });
+  } catch(e) {
+    console.error('[screen-permissions GET]', e.message || e);
+    res.status(500).json({ error: 'Error al cargar permisos' });
+  }
+});
+
+// PUT /api/screen-permissions/:userId — guardar permisos de un agente (solo admin)
+router.put('/screen-permissions/:userId', authMiddleware, adminOnly, (req, res) => {
+  try {
+    const userId = parseInt(req.params.userId, 10);
+    if (!userId) return res.status(400).json({ error: 'userId inválido' });
+    const { screens } = req.body;
+    if (!Array.isArray(screens)) return res.status(400).json({ error: 'screens debe ser un array' });
+    const upsert = db.prepare(
+      `INSERT INTO agent_screen_permissions (user_id, screen_key, allowed, updated_at)
+       VALUES (?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id, screen_key) DO UPDATE SET allowed = excluded.allowed, updated_at = excluded.updated_at`
+    );
+    for (const s of screens) {
+      if (s.key) upsert.run(userId, s.key, s.allowed ? 1 : 0);
+    }
+    res.json({ ok: true });
+  } catch(e) {
+    console.error('[screen-permissions PUT]', e.message || e);
+    res.status(500).json({ error: 'Error al guardar permisos' });
+  }
+});
 
 module.exports = router;

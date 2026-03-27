@@ -12,7 +12,7 @@ export default function Login() {
   const [error, setError]       = useState('');
   const [loading, setLoading]   = useState(false);
 
-  useEffect(() => { localStorage.removeItem('token'); }, []);
+  // token se limpia solo al hacer logout
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -41,8 +41,8 @@ export default function Login() {
           <div className="inline-flex items-center justify-center w-16 h-16 bg-lime-500 rounded-2xl mb-4 shadow-card-md">
             <Bot className="w-8 h-8 text-white" />
           </div>
-          <h1 className="text-2xl font-bold text-text-primary">WhatsApp Agent</h1>
-          <p className="text-text-secondary text-sm mt-1">Panel de control de agentes</p>
+          <h1 className="text-2xl font-bold text-text-primary">WhatsApp SutiBot</h1>
+          <p className="text-text-secondary text-sm mt-1">Panel de control</p>
         </div>
 
         {/* Card */}

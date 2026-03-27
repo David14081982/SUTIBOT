@@ -1,7 +1,4 @@
-# docker-compose.yml
-# Uso: docker compose up -d
 version: '3.8'
-
 services:
   backend:
     build:
@@ -12,29 +9,30 @@ services:
     ports:
       - "3001:3001"
     volumes:
-      - ./backend/data:/app/data   # Persistir DB y sesión WhatsApp
+      - ./backend/data:/app/data
     environment:
       - NODE_ENV=production
       - PORT=3001
-      - FRONTEND_URL=http://localhost:3000
-      # ⚠️ Copiar las siguientes variables de tu .env:
+      - FRONTEND_URL=http://187.124.231.196:3000
       - JWT_SECRET=${JWT_SECRET}
       - GOOGLE_SERVICE_ACCOUNT_EMAIL=${GOOGLE_SERVICE_ACCOUNT_EMAIL}
+      - GOOGLE_CLIENT_EMAIL=${GOOGLE_SERVICE_ACCOUNT_EMAIL}
       - GOOGLE_PRIVATE_KEY=${GOOGLE_PRIVATE_KEY}
       - GOOGLE_SPREADSHEET_ID=${GOOGLE_SPREADSHEET_ID}
+      - GOOGLE_SPREADSHEET_ID_LOANS=${GOOGLE_SPREADSHEET_ID_LOANS}
       - ADMIN_EMAIL=${ADMIN_EMAIL}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD}
-
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      args:
+        - REACT_APP_API_URL=http://187.124.231.196:3001/api
+        - REACT_APP_BACKEND_URL=http://187.124.231.196:3001
     container_name: wa-agent-frontend
     restart: unless-stopped
     ports:
       - "3000:80"
-    environment:
-      - REACT_APP_API_URL=http://localhost:3001/api
-      - REACT_APP_BACKEND_URL=http://localhost:3001
     depends_on:
       - backend

@@ -31,7 +31,7 @@ async function getBirthdaysFromSheets() {
     const spreadsheetId = process.env.GOOGLE_SPREADSHEET_ID;
 
     // Hoja: Cumpleaños con columnas: nombre | telefono | fecha | ciudad | cargo
-    const res  = await sheets.spreadsheets.values.get({ spreadsheetId, range: 'Cumpleaños!A2:E1000' });
+    const res  = await sheets.spreadsheets.values.get({ spreadsheetId, range: 'Cumpleaños!A2:E10000' });
     const rows = res.data.values || [];
 
     return rows

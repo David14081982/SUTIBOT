@@ -46,6 +46,9 @@ async function getBirthdaysFromSheets() {
       .filter(c => c.name && c.phone && c.birthday);
   } catch(err) {
     console.error('❌ Error obteniendo cumpleaños:', err.message);
+    console.error('❌ Stack:', err.stack);
+    console.error('❌ Código HTTP:', err?.response?.status);
+    console.error('❌ Detalle:', JSON.stringify(err?.response?.data));
     return [];
   }
 }

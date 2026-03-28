@@ -196,6 +196,12 @@ export default function Conversations() {
       return true;
     });
     setConvs(deduped);
+    // Sincronizar selected con datos frescos
+    setSelected(prev => {
+      if (!prev) return null;
+      const fresh = deduped.find(c => c.id === prev.id);
+      return fresh || prev;
+    });
   }, []);
 
   const loadMsgs = useCallback(async id => {

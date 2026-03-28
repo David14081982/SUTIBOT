@@ -267,6 +267,33 @@ function getBirthdaysThisMonth() {
 function startBirthdayCron() {
   scheduleCron();
   console.log('⏰ Cron de cumpleaños activo');
+
+  // Catch-up: verificar si ya pasó la hora de envío hoy y no se han enviado
+  const template = getTemplate();
+  if (!template) return;
+
+  const hour   = template.send_hour   ?? 9;
+  const minute = template.send_minute ?? 0;
+
+  const nowMx = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Mexico_City' }));
+  const sendMinuteOfDay    = hour * 60 + minute;
+  const currentMinuteOfDay = nowMx.getHours() * 60 + nowMx.getMinutes();
+
+  if (currentMinuteOfDay >= sendMinuteOfDay) {
+    const alreadySent = db.prepare(`
+      SELECT COUNT(*) as count FROM birthday_log
+      WHERE DATE(sent_at) = DATE('now')
+    `).get();
+
+    if (alreadySent.count === 0) {
+      console.log('⚡ Catch-up: hora de envío ya pasó y no hay registros hoy, enviando ahora...');
+      sendBirthdayMessages(false).catch(err =>
+        console.error('❌ Error en catch-up de cumpleaños:', err.message)
+      );
+    } else {
+      console.log(`✅ Catch-up: ya se enviaron ${alreadySent.count} registro(s) hoy, omitiendo`);
+    }
+  }
 }
 
 function scheduleCron() {

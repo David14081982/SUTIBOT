@@ -337,25 +337,13 @@ async function handleIncomingMessage(msg) {
   const remoteJid = msg.key.remoteJid || '';
   if (remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') return;
 
-  let phone = remoteJid.replace('@s.whatsapp.net','').replace('@lid','').replace(/[^0-9]/g,'');
+  const rawPhone = remoteJid.replace('@s.whatsapp.net','').replace('@lid','').replace(/[^0-9]/g,'');
+  let phone = rawPhone;
   if (!phone) return;
 
-  // ── Resolver @lid → teléfono real ────────────────────────────────────────
-  // WhatsApp usa JIDs @lid en lugar de @s.whatsapp.net para algunos contactos.
-  // Sin resolver, el número extraído es un ID interno (ej. 227985588285441)
-  // que jamás coincide con el teléfono registrado en Sheets.
   if (remoteJid.endsWith('@lid')) {
-    const resolved = _lidPhoneMap.get(remoteJid) || (() => {
-      try {
-        return db.prepare('SELECT phone FROM contacts WHERE lid=?').get(remoteJid)?.phone || null;
-      } catch(e) { return null; }
-    })();
-    if (resolved) {
-      console.log(`[lid] Resolviendo ${remoteJid} → ${resolved}`);
-      phone = resolved;
-    } else {
-      console.warn(`[lid] No se pudo resolver ${remoteJid} — usando ID interno`);
-    }
+    const existing = db.prepare('SELECT phone FROM contacts WHERE jid=?').get(remoteJid);
+    if (existing) phone = existing.phone;
   }
   const pushName = msg.pushName || phone;
   // Guardar JID original para poder responder correctamente

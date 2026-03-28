@@ -185,11 +185,25 @@ async function sendBirthdayMessages(testMode = false) {
 
       // Enviar media si existe
       if (template.media_url && template.media_type) {
-        const path = require('path');
-        const fs   = require('fs');
-        const filePath = path.join('./data/uploads', path.basename(template.media_url));
+        const pathLib = require('path');
+        const fs      = require('fs');
+        const filePath = pathLib.join('/app/data/uploads', pathLib.basename(template.media_url));
         if (fs.existsSync(filePath)) {
-          await sendBirthdayMedia(`${contact.phone}@s.whatsapp.net`, filePath, template.media_type, template.media_caption);
+          // Construir JID correcto igual que sendMessage (agrega prefijo 521 a números de 10 dígitos)
+          const clean = String(contact.phone).replace(/[^0-9]/g, '');
+          let mediaJid;
+          try {
+            const c = db.prepare('SELECT jid FROM contacts WHERE phone=?').get(clean);
+            mediaJid = c?.jid || null;
+          } catch(e) {}
+          if (!mediaJid) {
+            if (clean.length === 12 && clean.startsWith('52')) mediaJid = `${clean}@s.whatsapp.net`;
+            else if (clean.length === 10)                      mediaJid = `521${clean}@s.whatsapp.net`;
+            else                                               mediaJid = `${clean}@s.whatsapp.net`;
+          }
+          await sendBirthdayMedia(mediaJid, filePath, template.media_type, template.media_caption);
+        } else {
+          console.warn(`⚠️ Archivo de media no encontrado: ${filePath}`);
         }
       }
 

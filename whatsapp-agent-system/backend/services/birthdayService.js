@@ -47,15 +47,19 @@ function parseBirthday(dateStr) {
   return null;
 }
 
+function nowHermosillo() {
+  return new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Hermosillo' }));
+}
+
 function isBirthdayToday(dateStr) {
-  const today   = new Date();
+  const today   = nowHermosillo();
   const parsed  = parseBirthday(dateStr);
   if (!parsed) return false;
   return parsed.day === today.getDate() && parsed.month === (today.getMonth() + 1);
 }
 
 function isBirthdayThisMonth(dateStr) {
-  const today  = new Date();
+  const today  = nowHermosillo();
   const parsed = parseBirthday(dateStr);
   if (!parsed) return false;
   return parsed.month === (today.getMonth() + 1);

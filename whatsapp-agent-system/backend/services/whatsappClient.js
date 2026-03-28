@@ -293,6 +293,7 @@ async function connectWhatsApp() {
         currentQR = null; connectionStatus = 'connected';
         emit('whatsapp:connected', { status: 'connected', phone: connectedPhone });
         console.log(`✅ WhatsApp conectado${connectedPhone ? ` (${connectedPhone})` : ''}`);
+        _connectedCallbacks.forEach(fn => { try { fn(); } catch(e) {} });
       }
 
       if (connection === 'close') {

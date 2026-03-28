@@ -268,36 +268,43 @@ function getBirthdaysThisMonth() {
 
 // ─── CRON ────────────────────────────────────────────────────────────────────
 
-function startBirthdayCron() {
-  scheduleCron();
-  console.log('⏰ Cron de cumpleaños activo');
-
-  // Catch-up: verificar si ya pasó la hora de envío hoy y no se han enviado
+function _runCatchupIfNeeded() {
   const template = getTemplate();
   if (!template) return;
 
   const hour   = template.send_hour   ?? 9;
   const minute = template.send_minute ?? 0;
 
-  const nowMx = nowHermosillo();
+  const now = nowHermosillo();
   const sendMinuteOfDay    = hour * 60 + minute;
-  const currentMinuteOfDay = nowMx.getHours() * 60 + nowMx.getMinutes();
+  const currentMinuteOfDay = now.getHours() * 60 + now.getMinutes();
 
-  if (currentMinuteOfDay >= sendMinuteOfDay) {
-    const alreadySent = db.prepare(`
-      SELECT COUNT(*) as count FROM birthday_log
-      WHERE DATE(sent_at) = DATE('now')
-    `).get();
+  if (currentMinuteOfDay < sendMinuteOfDay) return; // todavía no toca
 
-    if (alreadySent.count === 0) {
-      console.log('⚡ Catch-up: hora de envío ya pasó y no hay registros hoy, enviando ahora...');
-      sendBirthdayMessages(false).catch(err =>
-        console.error('❌ Error en catch-up de cumpleaños:', err.message)
-      );
-    } else {
-      console.log(`✅ Catch-up: ya se enviaron ${alreadySent.count} registro(s) hoy, omitiendo`);
-    }
+  // Solo omitir si ya hubo al menos un envío exitoso hoy
+  const alreadySent = db.prepare(`
+    SELECT COUNT(*) as count FROM birthday_log
+    WHERE status = 'sent'
+      AND DATE(sent_at) = DATE('now', '-7 hours')
+  `).get();
+
+  if (alreadySent.count === 0) {
+    console.log('⚡ Catch-up: hora de envío ya pasó, no hay envíos exitosos hoy — enviando...');
+    sendBirthdayMessages(false).catch(err =>
+      console.error('❌ Error en catch-up de cumpleaños:', err.message)
+    );
+  } else {
+    console.log(`✅ Catch-up: ya se enviaron ${alreadySent.count} mensaje(s) exitoso(s) hoy, omitiendo`);
   }
+}
+
+function startBirthdayCron() {
+  scheduleCron();
+  console.log('⏰ Cron de cumpleaños activo');
+
+  // Registrar catch-up para cuando WhatsApp se conecte (no antes)
+  const wa = require('./whatsappClient');
+  wa.onConnected(_runCatchupIfNeeded);
 }
 
 function scheduleCron() {

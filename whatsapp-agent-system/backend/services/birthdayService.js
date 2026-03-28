@@ -206,8 +206,8 @@ async function sendBirthdayMessages(testMode = false) {
 
   // Actualizar métricas
   if (!testMode && sent > 0) {
-    const today = new Date();
-    const dateStr = today.toISOString().split('T')[0];
+    const today = nowHermosillo();
+    const dateStr = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
     db.prepare(`
       INSERT INTO daily_metrics (date, birthday_sent) VALUES (?, ?)
       ON CONFLICT DO UPDATE SET birthday_sent = birthday_sent + excluded.birthday_sent

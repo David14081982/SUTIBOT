@@ -310,7 +310,7 @@ function scheduleCron() {
 
   currentCronJob = cron.schedule(`${minute} ${hour} * * *`, async () => {
     await sendBirthdayMessages(false);
-  }, { timezone: 'America/Mexico_City' });
+  }, { timezone: 'America/Hermosillo' });
 
   console.log(`⏰ Cumpleaños programados para ${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')} (hora México)`);
   return { hour, minute };

@@ -41,6 +41,9 @@ let connectedPhone   = null;
 let ioInstance       = null;
 let reconnectTimer   = null;
 
+const _connectedCallbacks = [];
+function onConnected(cb) { _connectedCallbacks.push(cb); }
+
 const processedMsgIds = new Set();
 function markProcessed(id) {
   processedMsgIds.add(id);

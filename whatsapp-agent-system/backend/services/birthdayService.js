@@ -279,7 +279,7 @@ function startBirthdayCron() {
   const hour   = template.send_hour   ?? 9;
   const minute = template.send_minute ?? 0;
 
-  const nowMx = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Mexico_City' }));
+  const nowMx = nowHermosillo();
   const sendMinuteOfDay    = hour * 60 + minute;
   const currentMinuteOfDay = nowMx.getHours() * 60 + nowMx.getMinutes();
 

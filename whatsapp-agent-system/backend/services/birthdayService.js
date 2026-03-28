@@ -319,7 +319,7 @@ function scheduleCron() {
     await sendBirthdayMessages(false);
   }, { timezone: 'America/Hermosillo' });
 
-  console.log(`⏰ Cumpleaños programados para ${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')} (hora México)`);
+  console.log(`⏰ Cumpleaños programados para ${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')} (hora Hermosillo)`);
   return { hour, minute };
 }
 

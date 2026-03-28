@@ -715,6 +715,6 @@ function getStatus() {
 }
 
 module.exports = {
-  connectWhatsApp, sendMessage, getStatus,
+  connectWhatsApp, sendMessage, getStatus, onConnected,
   disconnect, setIO, _getSock, invalidateFAQCache,
 };

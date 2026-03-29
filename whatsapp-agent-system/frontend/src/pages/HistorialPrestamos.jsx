@@ -176,7 +176,7 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
   return (
     <div className="flex flex-col h-full">
       {/* Header usuario */}
-      <div className="px-6 py-4 border-b border-surface-border flex-shrink-0">
+      <div className="px-6 py-4 border-b border-surface-border flex-shrink-0 bg-white">
         <div className="flex items-center gap-2">
           <div className="w-8 h-8 rounded-full bg-lime-100 flex items-center justify-center">
             <span className="text-lime-700 text-sm font-bold">{nombre[0]?.toUpperCase()}</span>

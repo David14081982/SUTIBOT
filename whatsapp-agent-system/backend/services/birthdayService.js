@@ -343,6 +343,8 @@ function scheduleCron() {
   const minute = template?.send_minute ?? 0;
 
   currentCronJob = cron.schedule(`${minute} ${hour} * * *`, async () => {
+    console.log('🔄 Sincronizando contactos desde Sheets antes de enviar cumpleaños...');
+    await syncFromSheets();
     await sendBirthdayMessages(false);
   }, { timezone: 'America/Hermosillo' });
 

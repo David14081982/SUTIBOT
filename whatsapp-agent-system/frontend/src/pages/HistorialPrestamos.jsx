@@ -221,7 +221,7 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
       return sortDir === 'asc' ? cmp : -cmp;
     });
 
-  const hasFilters = !!(filterFondo || filterEstatus || sortBy);
+  const hasFilters = !!(filterFondo || filterEstatus || sortBy || filterValidation);
 
   // ── Icono de ordenamiento ────────────────────────────────────────────────────
   function SortIcon({ field }) {

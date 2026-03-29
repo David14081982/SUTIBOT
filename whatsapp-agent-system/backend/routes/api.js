@@ -693,6 +693,7 @@ router.get('/loans/pending', authMiddleware, adminOnly, async (_req, res) => {
 // POST /api/loans/sync-and-send — enviar todos los pendientes
 router.post('/loans/sync-and-send', authMiddleware, adminOnly, async (_req, res) => {
   try {
+    invalidateLoansCache();
     const result = await syncAndSendLoanNotifications({ sendToAll: true });
     res.json(result);
   } catch(e) {
@@ -707,6 +708,7 @@ router.post('/loans/send-selected', authMiddleware, adminOnly, async (req, res) 
   if (!Array.isArray(ids) || ids.length === 0)
     return res.status(400).json({ error: 'ids debe ser un array no vacío' });
   try {
+    invalidateLoansCache();
     const result = await syncAndSendLoanNotifications({ specificIds: ids });
     res.json(result);
   } catch(e) {

@@ -80,6 +80,20 @@ export default function AuditoriaPrestamos() {
       .finally(() => setLoading(false));
   }
 
+  function syncSheets() {
+    setSyncing(true); setSyncMsg(null);
+    API.post('/loans/sync')
+      .then(({ data: d }) => {
+        setSyncMsg({ ok: true, text: `Sincronizado · ${d.total_prestamos} préstamos cargados` });
+        load();
+      })
+      .catch(err => setSyncMsg({ ok: false, text: err.response?.data?.error || 'Error al sincronizar' }))
+      .finally(() => {
+        setSyncing(false);
+        setTimeout(() => setSyncMsg(null), 4000);
+      });
+  }
+
   useEffect(() => { load(); }, []);
 
   function toggleRegla(r) {

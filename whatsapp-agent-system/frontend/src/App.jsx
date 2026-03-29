@@ -18,6 +18,7 @@ import PromptIA from './pages/PromptIA';
 import LoanNotifications from './pages/LoanNotifications';
 import AccountState from './pages/AccountState';
 import HistorialPrestamos from './pages/HistorialPrestamos';
+import AuditoriaPrestamos from './pages/AuditoriaPrestamos';
 
 function RequireAuth({ children }) {
   const { user, loading } = useAuth();

@@ -119,6 +119,10 @@ export default function App() {
               <Route path="historial-prestamos" element={
                 <RequireScreen screenKey="historial-prestamos"><HistorialPrestamos /></RequireScreen>
               } />
+
+              <Route path="auditoria-prestamos" element={
+                <RequireScreen screenKey="historial-prestamos"><AuditoriaPrestamos /></RequireScreen>
+              } />
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />

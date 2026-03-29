@@ -864,6 +864,9 @@ router.get('/loans/validate/all', authMiddleware, adminOnly, async (_req, res) =
       if (colQ > 0 && colQ !== rowCount)
         alerts.push({ regla: 5, msg: `Col Q ${colQ} ≠ filas ${rowCount}` });
 
+      if (sumB > 0 && totalAPagar > 0 && Math.abs(sumB - totalAPagar) > MARGIN)
+        alerts.push({ regla: 6, msg: `Suma col B ${sumB.toFixed(2)} ≠ total a pagar ${totalAPagar.toFixed(2)}` });
+
       if (alerts.length > 0) {
         results.push({
           loan_id:       loan.loan_id,

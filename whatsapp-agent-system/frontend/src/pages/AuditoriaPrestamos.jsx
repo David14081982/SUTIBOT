@@ -14,6 +14,7 @@ const REGLAS = [
   { id: 3, label: 'Suma N ≠ col M',       desc: 'La suma acumulada de col N difiere del total en col M' },
   { id: 4, label: 'M + monto ≠ total',    desc: 'Col M + monto del préstamo no coincide con el total a pagar' },
   { id: 5, label: 'Col Q ≠ filas',        desc: 'El contador en col Q no coincide con el número de filas' },
+  { id: 6, label: 'Suma B ≠ total pagar', desc: 'La suma acumulada de col B (cuota) difiere del total a pagar' },
 ];
 
 const PAGE_SIZE = 50;

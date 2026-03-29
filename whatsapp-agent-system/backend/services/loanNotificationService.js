@@ -359,4 +359,5 @@ module.exports = {
   saveLoanTemplate,
   normalizePhone,
   getLoanDataFromSheets,
+  invalidateLoansCache,
 };

@@ -107,10 +107,12 @@ async function getLoanDataFromSheets() {
 
       if (!nombre) continue;
 
+      const rowNums = groupRowNums[loanId];
       const amortizacion = groupRows
-        .map(r => ({
-          fecha: String(r[C.FECHA_PAGO] || '').trim(),
-          cuota: String(r[C.CUOTA]      || '').trim(),
+        .map((r, idx) => ({
+          fecha:      String(r[C.FECHA_PAGO] || '').trim(),
+          cuota:      String(r[C.CUOTA]      || '').trim(),
+          _sheet_row: rowNums[idx],
         }))
         .filter(r => r.fecha && r.cuota);
 

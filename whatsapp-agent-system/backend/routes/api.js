@@ -674,6 +674,7 @@ const {
   isPaused: isLoansPaused,
   getLoanTemplate,
   saveLoanTemplate,
+  getLoanDataFromSheets,
 } = require('../services/loanNotificationService');
 
 // GET /api/loans/pending — lista de préstamos pendientes de notificar

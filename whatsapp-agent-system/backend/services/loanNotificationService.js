@@ -99,6 +99,7 @@ async function getLoanDataFromSheets() {
       const rawWhatsapp       = String(first[C.WHATSAPP]           || '').trim();
       const whatsapp          = rawWhatsapp ? normalizePhone(rawWhatsapp) : 'SIN_TELEFONO';
       const fechaAutorizacion = String(first[C.FECHA_AUTORIZACION] || '').trim();
+      const inicioDescuento   = String(first[C.INICIO_DESCUENTO]   || '').trim();
 
       if (!nombre) continue;
 

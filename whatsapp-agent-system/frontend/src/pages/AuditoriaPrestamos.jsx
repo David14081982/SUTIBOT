@@ -217,7 +217,7 @@ export default function AuditoriaPrestamos() {
       {items.length > 0 && (
         <>
           {/* ── KPIs por regla ─────────────────────────────────────────────── */}
-          <div className="flex-shrink-0 px-6 pt-4 pb-3 grid grid-cols-5 gap-3 border-b border-surface-border bg-white">
+          <div className="flex-shrink-0 px-6 pt-4 pb-3 grid grid-cols-6 gap-3 border-b border-surface-border bg-white">
             {kpiCounts.map(k => (
               <button
                 key={k.id}

@@ -128,6 +128,17 @@ async function getLoanDataFromSheets() {
       const colM = String(first[C.COL_M] || '').trim();
       const colQ = String(first[C.COL_Q] || '').trim();
 
+      // Totales pre-calculados para validaciones en la vista de lista (sin cargar amortización completa)
+      const rowCount = groupRows.length;
+      const sumColN  = groupRows.reduce((acc, r) => {
+        const n = parseFloat(String(r[C.COL_N] || '').replace(/[^0-9.]/g, ''));
+        return acc + (isNaN(n) ? 0 : n);
+      }, 0);
+      const sumColO  = groupRows.reduce((acc, r) => {
+        const n = parseFloat(String(r[C.COL_O] || '').replace(/[^0-9.]/g, ''));
+        return acc + (isNaN(n) ? 0 : n);
+      }, 0);
+
       const rowNums = groupRowNums[loanId];
       const amortizacion = groupRows
         .map((r, idx) => ({

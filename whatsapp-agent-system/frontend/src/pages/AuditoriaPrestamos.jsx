@@ -203,6 +203,14 @@ export default function AuditoriaPrestamos() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {syncMsg && (
+            <span className={clsx(
+              'text-xs px-2.5 py-1 rounded-lg font-medium',
+              syncMsg.ok ? 'bg-lime-50 text-lime-700 border border-lime-200' : 'bg-red-50 text-red-600 border border-red-200'
+            )}>
+              {syncMsg.text}
+            </span>
+          )}
           {filtered.length > 0 && (
             <button
               onClick={() => exportCSV(filtered)}
@@ -213,10 +221,20 @@ export default function AuditoriaPrestamos() {
             </button>
           )}
           <button
-            onClick={load}
-            className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl border border-surface-border bg-surface-card hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors"
+            onClick={syncSheets}
+            disabled={syncing || loading}
+            title="Fuerza relecura desde Google Sheets (HISTORIAL P V2) ignorando el caché"
+            className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 hover:text-blue-900 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <CloudDownload className={clsx('w-3.5 h-3.5', syncing && 'animate-pulse')} />
+            {syncing ? 'Sincronizando…' : 'Sincronizar Sheets'}
+          </button>
+          <button
+            onClick={load}
+            disabled={loading || syncing}
+            className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl border border-surface-border bg-surface-card hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={clsx('w-3.5 h-3.5', loading && 'animate-spin')} />
             Actualizar
           </button>
         </div>

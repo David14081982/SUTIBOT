@@ -355,6 +355,53 @@ function isPaused() {
   return cfg?.value === '1';
 }
 
+// ─── EDICIÓN DE AMORTIZACIÓN EN SHEETS ───────────────────────────────────────
+
+/**
+ * Actualiza filas existentes y/o agrega filas nuevas en HISTORIAL P V2.
+ * @param {string} loanId  - ID del préstamo (columna C)
+ * @param {Array}  updates  - [{_sheet_row, fecha, cuota}]  filas a editar
+ * @param {Array}  additions - [{fecha, cuota}]              filas a agregar
+ */
+async function updateLoanAmortization(loanId, updates = [], additions = []) {
+  const sheets        = await getSheetsClient();
+  const spreadsheetId = process.env.GOOGLE_SPREADSHEET_ID_LOANS;
+
+  // Actualizar filas existentes en lote (una sola llamada a la API)
+  if (updates.length > 0) {
+    await sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        valueInputOption: 'USER_ENTERED',
+        data: updates.map(u => ({
+          range:  `HISTORIAL P V2!A${u._sheet_row}:B${u._sheet_row}`,
+          values: [[u.fecha, u.cuota]],
+        })),
+      },
+    });
+  }
+
+  // Agregar filas nuevas al final de la hoja
+  if (additions.length > 0) {
+    const newRows = additions.map(a => {
+      const row           = new Array(35).fill('');
+      row[C.FECHA_PAGO]   = a.fecha;
+      row[C.CUOTA]        = a.cuota;
+      row[C.ID_PRESTAMO]  = String(loanId);
+      return row;
+    });
+    await sheets.spreadsheets.values.append({
+      spreadsheetId,
+      range:     'HISTORIAL P V2!A:AI',
+      valueInputOption: 'USER_ENTERED',
+      requestBody: { values: newRows },
+    });
+  }
+
+  invalidateLoansCache();
+  return { ok: true, updated: updates.length, added: additions.length };
+}
+
 module.exports = {
   syncAndSendLoanNotifications,
   getPendingLoans,

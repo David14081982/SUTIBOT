@@ -445,19 +445,101 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
   );
 }
 
-// ─── Tabla de amortización ──────────────────────────────────────────────────────
+// ─── Tabla de amortización (con edición) ───────────────────────────────────────
 function AmortizationView({ loanId, onBack }) {
-  const [loan,    setLoan]    = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error,   setError]   = useState(null);
+  const [loan,       setLoan]       = useState(null);
+  const [loading,    setLoading]    = useState(true);
+  const [error,      setError]      = useState(null);
 
-  useEffect(() => {
+  const [editMode,   setEditMode]   = useState(false);
+  const [editRows,   setEditRows]   = useState([]);
+  const [saving,     setSaving]     = useState(false);
+  const [saveError,  setSaveError]  = useState(null);
+  const [saveOk,     setSaveOk]     = useState(false);
+
+  function loadLoan() {
     setLoading(true); setError(null); setLoan(null);
+    setSaveOk(false); setEditMode(false);
     API.get(`/loans/catalog/${encodeURIComponent(loanId)}`)
       .then(({ data }) => setLoan(data))
       .catch(err => setError(err.response?.data?.error || 'Error al cargar préstamo'))
       .finally(() => setLoading(false));
-  }, [loanId]);
+  }
+
+  useEffect(() => { loadLoan(); }, [loanId]);
+
+  function enterEditMode() {
+    setSaveOk(false); setSaveError(null);
+    // Clonar amortización para edición sin mutar el original
+    setEditRows((loan.amortizacion || []).map(r => ({ ...r })));
+    setEditMode(true);
+  }
+
+  function cancelEdit() {
+    setEditMode(false); setSaveError(null);
+  }
+
+  function updateRow(idx, field, value) {
+    setEditRows(prev => {
+      const next = [...prev];
+      next[idx] = { ...next[idx], [field]: value };
+      return next;
+    });
+  }
+
+  function addRow() {
+    setEditRows(prev => [...prev, { fecha: '', cuota: '', _isNew: true }]);
+  }
+
+  function removeNewRow(idx) {
+    setEditRows(prev => prev.filter((_, i) => i !== idx));
+  }
+
+  async function handleSave() {
+    setSaveError(null);
+
+    // Validar que ninguna fila esté vacía
+    for (let i = 0; i < editRows.length; i++) {
+      const r = editRows[i];
+      if (!r.fecha.trim() || !r.cuota.trim()) {
+        setSaveError(`Fila ${i + 1}: fecha y cuota no pueden estar vacías`);
+        return;
+      }
+    }
+
+    const original   = loan.amortizacion || [];
+    // Filas existentes que cambiaron
+    const updates = editRows
+      .filter(r => r._sheet_row)
+      .filter((r, idx) => {
+        const orig = original[idx];
+        return orig && (r.fecha !== orig.fecha || r.cuota !== orig.cuota);
+      })
+      .map(r => ({ _sheet_row: r._sheet_row, fecha: r.fecha.trim(), cuota: r.cuota.trim() }));
+
+    // Filas nuevas
+    const additions = editRows
+      .filter(r => r._isNew)
+      .map(r => ({ fecha: r.fecha.trim(), cuota: r.cuota.trim() }));
+
+    if (updates.length === 0 && additions.length === 0) {
+      setEditMode(false);
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await API.put(`/loans/catalog/${encodeURIComponent(loanId)}/amortization`, { updates, additions });
+      setSaveOk(true);
+      setEditMode(false);
+      // Recargar desde backend (caché invalidado)
+      loadLoan();
+    } catch(err) {
+      setSaveError(err.response?.data?.error || 'Error al guardar en la hoja de cálculo');
+    } finally {
+      setSaving(false);
+    }
+  }
 
   if (loading) return (
     <div className="flex items-center justify-center h-full">
@@ -474,39 +556,69 @@ function AmortizationView({ loanId, onBack }) {
     </div>
   );
 
+  const displayRows = editMode ? editRows : (loan.amortizacion || []);
+
   return (
     <div className="flex flex-col h-full">
-      {/* Header */}
+
+      {/* ── Header ─────────────────────────────────────────────────────────── */}
       <div className="px-6 py-4 border-b border-surface-border flex-shrink-0">
-        <button onClick={onBack}
-          className="flex items-center gap-1 text-xs text-text-muted hover:text-lime-600 mb-3 transition-colors">
-          <ChevronLeft className="w-3.5 h-3.5" /> Volver a préstamos
-        </button>
-        <h2 className="text-base font-bold text-text-primary mb-1">{loan.nombre}</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-mono bg-surface border border-surface-border px-2 py-0.5 rounded-lg text-text-secondary">
-            #{loan.loan_id}
-          </span>
-          {loan.fondo && (
-            <span className="text-xs bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">
-              {loan.fondo}
-            </span>
-          )}
-          {loan.estatus && (
-            <span className="text-xs bg-surface text-text-muted border border-surface-border px-2 py-0.5 rounded-full">
-              {loan.estatus}
-            </span>
-          )}
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex-1 min-w-0">
+            <button onClick={onBack}
+              className="flex items-center gap-1 text-xs text-text-muted hover:text-lime-600 mb-3 transition-colors">
+              <ChevronLeft className="w-3.5 h-3.5" /> Volver a préstamos
+            </button>
+            <h2 className="text-base font-bold text-text-primary mb-1">{loan.nombre}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-mono bg-surface border border-surface-border px-2 py-0.5 rounded-lg text-text-secondary">
+                #{loan.loan_id}
+              </span>
+              {loan.fondo && (
+                <span className="text-xs bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">
+                  {loan.fondo}
+                </span>
+              )}
+              {loan.estatus && (
+                <span className="text-xs bg-surface text-text-muted border border-surface-border px-2 py-0.5 rounded-full">
+                  {loan.estatus}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Botones editar / guardar / cancelar */}
+          <div className="flex-shrink-0 flex items-center gap-2 mt-6">
+            {!editMode ? (
+              <button onClick={enterEditMode}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface-card border border-surface-border hover:bg-surface-hover hover:border-lime-300 text-text-secondary hover:text-lime-700 rounded-xl transition-colors">
+                <Pencil className="w-3.5 h-3.5" /> Editar
+              </button>
+            ) : (
+              <>
+                <button onClick={cancelEdit} disabled={saving}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface-card border border-surface-border hover:bg-surface-hover text-text-secondary rounded-xl transition-colors disabled:opacity-50">
+                  <X className="w-3.5 h-3.5" /> Cancelar
+                </button>
+                <button onClick={handleSave} disabled={saving}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-lime-500 hover:bg-lime-600 text-white rounded-xl transition-colors disabled:opacity-50 shadow-sm">
+                  {saving
+                    ? <><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Guardando…</>
+                    : <><Save className="w-3.5 h-3.5" /> Guardar en Sheets</>}
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Resumen */}
+      {/* ── Resumen ─────────────────────────────────────────────────────────── */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-0 border-b border-surface-border flex-shrink-0">
         {[
-          { label: 'Monto',      value: loan.cantidad      || '—', icon: DollarSign },
-          { label: 'Total pagar',value: loan.total_a_pagar || '—', icon: CreditCard },
-          { label: 'Plazo',      value: loan.plazo ? `${loan.plazo} pagos` : '—', icon: Hash },
-          { label: 'WhatsApp',   value: loan.whatsapp !== 'SIN_TELEFONO' ? loan.whatsapp : '—', icon: Phone },
+          { label: 'Monto',       value: loan.cantidad      || '—', icon: DollarSign },
+          { label: 'Total pagar', value: loan.total_a_pagar || '—', icon: CreditCard },
+          { label: 'Plazo',       value: loan.plazo ? `${loan.plazo} pagos` : '—', icon: Hash },
+          { label: 'WhatsApp',    value: loan.whatsapp !== 'SIN_TELEFONO' ? loan.whatsapp : '—', icon: Phone },
         ].map(s => (
           <div key={s.label} className="px-5 py-3 border-r border-surface-border last:border-0">
             <div className="flex items-center gap-1.5 mb-0.5">
@@ -518,44 +630,123 @@ function AmortizationView({ loanId, onBack }) {
         ))}
       </div>
 
-      {/* Tabla amortización */}
+      {/* ── Mensajes de estado ──────────────────────────────────────────────── */}
+      {saveOk && (
+        <div className="mx-4 mt-3 flex items-center gap-2 bg-lime-50 border border-lime-200 rounded-xl px-4 py-2.5 flex-shrink-0">
+          <CheckCircle className="w-4 h-4 text-lime-600 flex-shrink-0" />
+          <p className="text-xs text-lime-700 font-medium">Cambios guardados correctamente en HISTORIAL P V2</p>
+        </div>
+      )}
+      {saveError && (
+        <div className="mx-4 mt-3 flex items-center gap-2 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 flex-shrink-0">
+          <AlertCircle className="w-4 h-4 text-red-500 flex-shrink-0" />
+          <p className="text-xs text-red-600">{saveError}</p>
+        </div>
+      )}
+
+      {/* ── Tabla amortización ──────────────────────────────────────────────── */}
       <div className="flex-1 overflow-y-auto">
-        <div className="px-6 py-3 border-b border-surface-border bg-surface flex-shrink-0">
-          <p className="text-xs font-semibold text-text-secondary uppercase tracking-wide">
-            Tabla de amortización · {loan.amortizacion?.length || 0} pagos
+        <div className={clsx(
+          'px-6 py-3 border-b border-surface-border flex items-center justify-between flex-shrink-0',
+          editMode ? 'bg-amber-50' : 'bg-surface'
+        )}>
+          <p className={clsx(
+            'text-xs font-semibold uppercase tracking-wide',
+            editMode ? 'text-amber-700' : 'text-text-secondary'
+          )}>
+            {editMode ? '✏️  Modo edición' : 'Tabla de amortización'}
+            {' · '}{displayRows.length} pago{displayRows.length !== 1 ? 's' : ''}
           </p>
+          {editMode && (
+            <button onClick={addRow}
+              className="flex items-center gap-1 text-xs text-lime-700 hover:text-lime-800 bg-lime-50 border border-lime-200 hover:bg-lime-100 px-2.5 py-1 rounded-lg transition-colors font-medium">
+              <Plus className="w-3.5 h-3.5" /> Agregar fila
+            </button>
+          )}
         </div>
 
-        {(!loan.amortizacion || loan.amortizacion.length === 0) ? (
+        {displayRows.length === 0 && !editMode && (
           <div className="text-center py-12 text-text-muted">
             <Calendar className="w-10 h-10 mx-auto mb-2 opacity-30" />
             <p className="text-sm">Sin tabla de amortización disponible</p>
           </div>
-        ) : (
+        )}
+
+        {displayRows.length === 0 && editMode && (
+          <div className="text-center py-8 text-text-muted">
+            <p className="text-sm">Sin filas — usa "Agregar fila" para comenzar</p>
+          </div>
+        )}
+
+        {displayRows.length > 0 && (
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-surface-border bg-surface sticky top-0">
-                <th className="text-left text-text-muted font-medium px-6 py-2.5 text-xs">#</th>
-                <th className="text-left text-text-muted font-medium px-6 py-2.5 text-xs">Fecha de pago</th>
-                <th className="text-right text-text-muted font-medium px-6 py-2.5 text-xs">Cuota</th>
+                <th className="text-left text-text-muted font-medium px-4 py-2.5 text-xs w-10">#</th>
+                <th className="text-left text-text-muted font-medium px-4 py-2.5 text-xs">Fecha de pago</th>
+                <th className={clsx('font-medium px-4 py-2.5 text-xs', editMode ? 'text-left' : 'text-right')}>
+                  Cuota
+                </th>
+                {editMode && <th className="w-8 px-2" />}
               </tr>
             </thead>
             <tbody>
-              {loan.amortizacion.map((row, idx) => (
+              {displayRows.map((row, idx) => (
                 <tr key={idx} className={clsx(
                   'border-b border-surface-border last:border-0 transition-colors',
-                  idx % 2 === 0 ? 'bg-surface-card' : 'bg-surface'
+                  editMode
+                    ? row._isNew
+                      ? 'bg-lime-50/60'
+                      : 'bg-white hover:bg-amber-50/40'
+                    : idx % 2 === 0 ? 'bg-surface-card' : 'bg-surface'
                 )}>
-                  <td className="px-6 py-2.5 text-text-muted text-xs">{idx + 1}</td>
-                  <td className="px-6 py-2.5 text-text-primary font-medium text-xs">
-                    <div className="flex items-center gap-2">
-                      <Calendar className="w-3 h-3 text-text-muted flex-shrink-0" />
-                      {row.fecha}
-                    </div>
+                  <td className="px-4 py-2 text-text-muted text-xs">{idx + 1}</td>
+
+                  {/* Fecha */}
+                  <td className="px-4 py-2 text-xs">
+                    {editMode ? (
+                      <input
+                        type="text"
+                        value={row.fecha}
+                        onChange={e => updateRow(idx, 'fecha', e.target.value)}
+                        placeholder="DD/MM/YYYY"
+                        className="w-full text-xs border border-surface-border rounded-lg px-2 py-1 focus:outline-none focus:border-lime-400 bg-white text-text-primary"
+                      />
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <Calendar className="w-3 h-3 text-text-muted flex-shrink-0" />
+                        {row.fecha}
+                      </div>
+                    )}
                   </td>
-                  <td className="px-6 py-2.5 text-right font-semibold text-lime-700 text-xs">
-                    {row.cuota}
+
+                  {/* Cuota */}
+                  <td className={clsx('px-4 py-2 text-xs', !editMode && 'text-right')}>
+                    {editMode ? (
+                      <input
+                        type="text"
+                        value={row.cuota}
+                        onChange={e => updateRow(idx, 'cuota', e.target.value)}
+                        placeholder="ej. 1500"
+                        className="w-full text-xs border border-surface-border rounded-lg px-2 py-1 focus:outline-none focus:border-lime-400 bg-white text-text-primary"
+                      />
+                    ) : (
+                      <span className="font-semibold text-lime-700">{row.cuota}</span>
+                    )}
                   </td>
+
+                  {/* Eliminar fila nueva */}
+                  {editMode && (
+                    <td className="px-2 py-2">
+                      {row._isNew && (
+                        <button onClick={() => removeNewRow(idx)}
+                          className="p-1 rounded-lg hover:bg-red-50 text-text-muted hover:text-red-500 transition-colors"
+                          title="Eliminar fila">
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

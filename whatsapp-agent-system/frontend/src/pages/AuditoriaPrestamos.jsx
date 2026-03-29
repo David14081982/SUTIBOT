@@ -210,7 +210,7 @@ export default function AuditoriaPrestamos() {
         <div className="flex flex-col items-center justify-center flex-1 text-center p-8">
           <CheckCircle className="w-12 h-12 text-lime-400 mb-3" />
           <p className="text-sm font-semibold text-text-primary">Sin inconsistencias detectadas</p>
-          <p className="text-xs text-text-muted mt-1">Todos los préstamos pasaron las 5 validaciones</p>
+          <p className="text-xs text-text-muted mt-1">Todos los préstamos pasaron las 6 validaciones</p>
         </div>
       )}
 

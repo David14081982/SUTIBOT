@@ -112,7 +112,7 @@ async function getLoanDataFromSheets() {
 
       const estatus = String(first[C.ESTATUS] || '').trim();
 
-      loans.push({ loan_id: loanId, nombre, fondo, plazo, cantidad, total_a_pagar: totalAPagar, whatsapp, fecha_autorizacion: fechaAutorizacion, estatus, amortizacion });
+      loans.push({ loan_id: loanId, nombre, fondo, plazo, cantidad, total_a_pagar: totalAPagar, whatsapp, fecha_autorizacion: fechaAutorizacion, inicio_descuento: inicioDescuento, estatus, amortizacion });
     }
 
     _loansCache     = loans;

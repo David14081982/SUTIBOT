@@ -148,7 +148,7 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
   }, []);
 
   function clearAll() {
-    setFilterFondo(''); setFilterEstatus('');
+    setFilterFondo(''); setFilterEstatus(''); setFilterValidation(null);
     setSortBy('');      setSortDir('asc');
   }
 

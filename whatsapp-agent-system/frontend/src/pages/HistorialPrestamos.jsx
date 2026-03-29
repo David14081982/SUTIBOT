@@ -214,6 +214,23 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
         </div>
       )}
 
+      {/* Filtro de orden por inicio de descuento */}
+      {loans.length > 0 && (
+        <div className="px-4 py-2.5 flex items-center gap-3 border-b border-surface-border bg-surface flex-shrink-0">
+          <Calendar className="w-3.5 h-3.5 text-text-muted flex-shrink-0" />
+          <span className="text-xs text-text-muted whitespace-nowrap">Inicio de descuento</span>
+          <select
+            value={sortOrder}
+            onChange={e => setSortOrder(e.target.value)}
+            className="flex-1 text-xs bg-surface-card border border-surface-border rounded-lg px-2 py-1.5 focus:outline-none focus:border-lime-400 text-text-primary"
+          >
+            <option value="">Sin ordenar</option>
+            <option value="asc">Más antiguo primero</option>
+            <option value="desc">Más reciente primero</option>
+          </select>
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         {loans.length === 0 && (
           <div className="text-center py-12 text-text-muted">
@@ -221,7 +238,14 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
             <p className="text-sm">Sin préstamos registrados</p>
           </div>
         )}
-        {loans.map(loan => (
+        {[...loans]
+          .sort((a, b) => {
+            if (!sortOrder) return 0;
+            const da = parseDate(a.inicio_descuento);
+            const db = parseDate(b.inicio_descuento);
+            return sortOrder === 'asc' ? da - db : db - da;
+          })
+          .map(loan => (
           <button
             key={loan.loan_id}
             onClick={() => onSelect(loan.loan_id)}

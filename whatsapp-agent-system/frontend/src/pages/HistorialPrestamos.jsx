@@ -5,7 +5,8 @@ import {
   History, User, Search, ChevronRight, ChevronLeft,
   RefreshCw, AlertCircle, DollarSign, Calendar, Hash,
   Phone, CreditCard, Users, X, ArrowUp, ArrowDown,
-  ArrowUpDown, SlidersHorizontal,
+  ArrowUpDown, SlidersHorizontal, Pencil, Save, Plus,
+  CheckCircle, Trash2,
 } from 'lucide-react';
 import clsx from 'clsx';
 

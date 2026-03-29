@@ -133,10 +133,11 @@ function parseDate(str) {
 
 // ─── Préstamos del usuario ──────────────────────────────────────────────────────
 function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
-  const [filterFondo,   setFilterFondo]   = useState('');
-  const [filterEstatus, setFilterEstatus] = useState('');
-  const [sortBy,        setSortBy]        = useState('');
-  const [sortDir,       setSortDir]       = useState('asc');
+  const [filterFondo,      setFilterFondo]      = useState('');
+  const [filterEstatus,    setFilterEstatus]    = useState('');
+  const [filterValidation, setFilterValidation] = useState(null); // null | 'any' | 1..5
+  const [sortBy,           setSortBy]           = useState('');
+  const [sortDir,          setSortDir]          = useState('asc');
   const scrollRef = useRef(null);
 
   // ESC para limpiar filtros

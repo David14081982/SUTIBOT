@@ -5,6 +5,7 @@ import API from '../lib/api';
 import {
   ShieldAlert, RefreshCw, AlertCircle, CheckCircle,
   Search, X, Download, ExternalLink, ChevronLeft, ChevronRight,
+  CloudDownload,
 } from 'lucide-react';
 import clsx from 'clsx';
 

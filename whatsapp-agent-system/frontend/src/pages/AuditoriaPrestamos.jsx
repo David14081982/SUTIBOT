@@ -62,6 +62,8 @@ export default function AuditoriaPrestamos() {
   const [data,    setData]    = useState(null);   // { total, items }
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState(null);  // { ok, text }
 
   const [search,       setSearch]       = useState('');
   const [filterReglas, setFilterReglas] = useState([]); // [] = todas

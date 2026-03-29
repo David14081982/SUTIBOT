@@ -316,10 +316,10 @@ function _runCatchupIfNeeded() {
   });
 
   if (pendientes.length > 0) {
-    console.log(`⚡ Catch-up: ${pendientes.length} contacto(s) sin mensaje hoy — enviando...`);
-    sendBirthdayMessages(false).catch(err =>
-      console.error('❌ Error en catch-up de cumpleaños:', err.message)
-    );
+    console.log(`⚡ Catch-up: ${pendientes.length} contacto(s) sin mensaje hoy — sincronizando y enviando...`);
+    syncFromSheets()
+      .then(() => sendBirthdayMessages(false))
+      .catch(err => console.error('❌ Error en catch-up de cumpleaños:', err.message));
   } else {
     console.log(`✅ Catch-up: todos los contactos de hoy (${todayContacts.length}) ya recibieron su mensaje`);
   }

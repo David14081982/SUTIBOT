@@ -189,10 +189,26 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
   const fondoOptions   = [...new Set(loans.map(l => l.fondo).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
   const estatusOptions = [...new Set(loans.map(l => l.estatus).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
 
+  // ── Validaciones por préstamo (para chips de alerta) ─────────────────────────
+  const loanAlerts = loans.reduce((map, l) => {
+    map[l.loan_id] = runValidations(l);
+    return map;
+  }, {});
+  const alertChips = [1, 2, 3, 4, 5]
+    .map(r => ({ regla: r, count: loans.filter(l => loanAlerts[l.loan_id].some(a => a.regla === r)).length }))
+    .filter(c => c.count > 0);
+  const totalWithAlerts = loans.filter(l => loanAlerts[l.loan_id].length > 0).length;
+
   // ── Filtrado + ordenamiento ──────────────────────────────────────────────────
   const filtered = [...loans]
     .filter(l => !filterFondo   || l.fondo   === filterFondo)
     .filter(l => !filterEstatus || l.estatus === filterEstatus)
+    .filter(l => {
+      if (!filterValidation) return true;
+      const alerts = loanAlerts[l.loan_id];
+      if (filterValidation === 'any') return alerts.length > 0;
+      return alerts.some(a => a.regla === filterValidation);
+    })
     .sort((a, b) => {
       if (!sortBy) return 0;
       if (sortBy === 'inicio_descuento') {

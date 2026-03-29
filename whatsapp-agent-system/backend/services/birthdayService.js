@@ -295,20 +295,33 @@ function _runCatchupIfNeeded() {
 
   if (currentMinuteOfDay < sendMinuteOfDay) return; // todavía no toca
 
-  // Solo omitir si ya hubo al menos un envío exitoso hoy
-  const alreadySent = db.prepare(`
-    SELECT COUNT(*) as count FROM birthday_log
-    WHERE status = 'sent'
-      AND DATE(sent_at) = DATE('now', '-7 hours')
-  `).get();
+  // Verificar si todos los contactos de HOY ya recibieron su mensaje
+  const allContacts = db.prepare('SELECT * FROM birthday_contacts WHERE active=1').all();
+  const todayContacts = allContacts.filter(c => isBirthdayToday(c.birthday));
 
-  if (alreadySent.count === 0) {
-    console.log('⚡ Catch-up: hora de envío ya pasó, no hay envíos exitosos hoy — enviando...');
+  if (todayContacts.length === 0) {
+    console.log('📅 Catch-up: sin cumpleaños hoy, omitiendo');
+    return;
+  }
+
+  // Revisar individualmente cuáles ya fueron enviados hoy
+  const pendientes = todayContacts.filter(c => {
+    const ya = db.prepare(`
+      SELECT COUNT(*) as count FROM birthday_log
+      WHERE contact_id = ?
+        AND status = 'sent'
+        AND DATE(sent_at) = DATE('now', '-7 hours')
+    `).get(c.id);
+    return ya.count === 0;
+  });
+
+  if (pendientes.length > 0) {
+    console.log(`⚡ Catch-up: ${pendientes.length} contacto(s) sin mensaje hoy — enviando...`);
     sendBirthdayMessages(false).catch(err =>
       console.error('❌ Error en catch-up de cumpleaños:', err.message)
     );
   } else {
-    console.log(`✅ Catch-up: ya se enviaron ${alreadySent.count} mensaje(s) exitoso(s) hoy, omitiendo`);
+    console.log(`✅ Catch-up: todos los contactos de hoy (${todayContacts.length}) ya recibieron su mensaje`);
   }
 }
 

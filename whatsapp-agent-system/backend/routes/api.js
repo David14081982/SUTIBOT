@@ -675,6 +675,7 @@ const {
   getLoanTemplate,
   saveLoanTemplate,
   getLoanDataFromSheets,
+  invalidateLoansCache,
 } = require('../services/loanNotificationService');
 
 // GET /api/loans/pending — lista de préstamos pendientes de notificar

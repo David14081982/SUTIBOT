@@ -415,4 +415,5 @@ module.exports = {
   normalizePhone,
   getLoanDataFromSheets,
   invalidateLoansCache,
+  updateLoanAmortization,
 };

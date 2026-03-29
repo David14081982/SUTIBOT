@@ -847,6 +847,7 @@ router.get('/loans/validate/all', authMiddleware, adminOnly, async (_req, res) =
       const colQ        = parseFloat(loan.col_q) || 0;
       const sumN        = loan.sum_col_n ?? 0;
       const sumO        = loan.sum_col_o ?? 0;
+      const sumB        = loan.sum_col_b ?? 0;
 
       if (plazoNum > 0 && plazoNum !== rowCount)
         alerts.push({ regla: 1, msg: `Plazo ${plazoNum} ≠ filas ${rowCount}` });

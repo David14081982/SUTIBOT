@@ -190,7 +190,7 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
 
       {/* KPI cards */}
       {loans.length > 0 && (
-        <div className="px-4 pt-4 pb-2 grid grid-cols-2 gap-2 flex-shrink-0 border-b border-surface-border">
+        <div className="px-4 pt-4 pb-2 grid grid-cols-2 gap-2 flex-shrink-0 border-b border-surface-border bg-white">
           {kpis.map(k => (
             <div key={k.label} className={`${k.bg} rounded-xl px-3 py-2.5 border border-surface-border`}>
               <p className="text-xs text-text-muted mb-0.5">{k.label}</p>

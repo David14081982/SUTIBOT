@@ -372,16 +372,17 @@ function isPaused() {
 // ─── EDICIÓN DE AMORTIZACIÓN EN SHEETS ───────────────────────────────────────
 
 /**
- * Actualiza filas existentes y/o agrega filas nuevas en HISTORIAL P V2.
- * @param {string} loanId  - ID del préstamo (columna C)
- * @param {Array}  updates  - [{_sheet_row, fecha, cuota}]  filas a editar
- * @param {Array}  additions - [{fecha, cuota}]              filas a agregar
+ * Actualiza filas existentes y/o inserta filas nuevas adyacentes al préstamo en HISTORIAL P V2.
+ * @param {string} loanId       - ID del préstamo (columna C)
+ * @param {Array}  updates      - [{_sheet_row, fecha, cuota}]  filas existentes a editar
+ * @param {Array}  additions    - [{fecha, cuota}]               filas nuevas a insertar
+ * @param {number} lastSheetRow - número de fila (1-based) de la última fila del préstamo
  */
-async function updateLoanAmortization(loanId, updates = [], additions = []) {
+async function updateLoanAmortization(loanId, updates = [], additions = [], lastSheetRow = null) {
   const sheets        = await getSheetsClient();
   const spreadsheetId = process.env.GOOGLE_SPREADSHEET_ID_LOANS;
 
-  // Actualizar filas existentes en lote (una sola llamada a la API)
+  // ── 1. Actualizar filas existentes (una sola llamada batchUpdate) ──────────
   if (updates.length > 0) {
     await sheets.spreadsheets.values.batchUpdate({
       spreadsheetId,
@@ -395,21 +396,74 @@ async function updateLoanAmortization(loanId, updates = [], additions = []) {
     });
   }
 
-  // Agregar filas nuevas al final de la hoja
+  // ── 2. Insertar filas nuevas justo debajo de la última fila del préstamo ───
   if (additions.length > 0) {
-    const newRows = additions.map(a => {
-      const row           = new Array(35).fill('');
-      row[C.FECHA_PAGO]   = a.fecha;
-      row[C.CUOTA]        = a.cuota;
-      row[C.ID_PRESTAMO]  = String(loanId);
-      return row;
-    });
-    await sheets.spreadsheets.values.append({
-      spreadsheetId,
-      range:     'HISTORIAL P V2!A:AI',
-      valueInputOption: 'USER_ENTERED',
-      requestBody: { values: newRows },
-    });
+
+    if (lastSheetRow) {
+      // Obtener sheetId numérico de la hoja "HISTORIAL P V2"
+      const sheetId = await getHistorialSheetId();
+
+      // Leer fila fuente (la última del préstamo) para copiar cols C:AI
+      const srcRes = await sheets.spreadsheets.values.get({
+        spreadsheetId,
+        range: `HISTORIAL P V2!A${lastSheetRow}:AI${lastSheetRow}`,
+      });
+      const srcRow = (srcRes.data.values || [[]])[0] || [];
+      while (srcRow.length < 35) srcRow.push('');  // garantizar 35 columnas
+
+      // Insertar N filas en blanco después de lastSheetRow (índice 0-based = lastSheetRow)
+      await sheets.spreadsheets.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          requests: [{
+            insertDimension: {
+              range: {
+                sheetId,
+                dimension:  'ROWS',
+                startIndex: lastSheetRow,                      // 0-based: posición justo después de la última fila del préstamo
+                endIndex:   lastSheetRow + additions.length,   // N filas
+              },
+              inheritFromBefore: true,  // hereda formato de la fila anterior
+            },
+          }],
+        },
+      });
+
+      // Escribir los datos en las filas recién insertadas:
+      //   A = nueva fecha, B = nueva cuota, C:AI = copiado de la fila fuente
+      await sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          valueInputOption: 'USER_ENTERED',
+          data: additions.map((a, i) => {
+            const newRow          = [...srcRow];
+            newRow[C.FECHA_PAGO]  = a.fecha;   // col A — nueva fecha
+            newRow[C.CUOTA]       = a.cuota;   // col B — nueva cuota
+            // cols C (índice 2) hasta AI (índice 34) ya copiadas de srcRow
+            return {
+              range:  `HISTORIAL P V2!A${lastSheetRow + 1 + i}:AI${lastSheetRow + 1 + i}`,
+              values: [newRow],
+            };
+          }),
+        },
+      });
+
+    } else {
+      // Fallback: sin lastSheetRow conocido → agregar al final con solo A, B y C
+      const newRows = additions.map(a => {
+        const row          = new Array(35).fill('');
+        row[C.FECHA_PAGO]  = a.fecha;
+        row[C.CUOTA]       = a.cuota;
+        row[C.ID_PRESTAMO] = String(loanId);
+        return row;
+      });
+      await sheets.spreadsheets.values.append({
+        spreadsheetId,
+        range:            'HISTORIAL P V2!A:AI',
+        valueInputOption: 'USER_ENTERED',
+        requestBody:      { values: newRows },
+      });
+    }
   }
 
   invalidateLoansCache();

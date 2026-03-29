@@ -22,7 +22,21 @@ const C = {
   ESTATUS:            23,  // X
 };
 
-let sheetsClient = null;
+let sheetsClient       = null;
+let _historialSheetId  = null;   // sheetId numérico de "HISTORIAL P V2"
+
+async function getHistorialSheetId() {
+  if (_historialSheetId !== null) return _historialSheetId;
+  const sheets = await getSheetsClient();
+  const res    = await sheets.spreadsheets.get({
+    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID_LOANS,
+    fields: 'sheets.properties',
+  });
+  const sheet = res.data.sheets.find(s => s.properties.title === 'HISTORIAL P V2');
+  if (!sheet) throw new Error('No se encontró la hoja "HISTORIAL P V2"');
+  _historialSheetId = sheet.properties.sheetId;
+  return _historialSheetId;
+}
 
 // ─── CACHÉ EN MEMORIA ─────────────────────────────────────────────────────────
 let _loansCache     = null;

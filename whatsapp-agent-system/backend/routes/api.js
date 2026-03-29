@@ -891,6 +891,22 @@ router.get('/loans/validate/all', authMiddleware, adminOnly, async (_req, res) =
   }
 });
 
+// POST /api/loans/sync — fuerza relecura de "HISTORIAL P V2" limpiando el caché
+router.post('/loans/sync', authMiddleware, adminOnly, async (_req, res) => {
+  try {
+    invalidateLoansCache();
+    const loans = await getLoanDataFromSheets();
+    res.json({
+      ok: true,
+      synced_at: new Date().toISOString(),
+      total_prestamos: loans.length,
+    });
+  } catch(e) {
+    console.error('[loans/sync]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al sincronizar con Google Sheets' });
+  }
+});
+
 // GET /api/loans/history — historial con filtros y paginación
 router.get('/loans/history', authMiddleware, adminOnly, (req, res) => {
   try {

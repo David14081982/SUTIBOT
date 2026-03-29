@@ -825,6 +825,68 @@ router.get('/loans/catalog/:loanId', authMiddleware, adminOnly, async (req, res)
   }
 });
 
+// GET /api/loans/validate/all — todos los préstamos con inconsistencias detectadas
+router.get('/loans/validate/all', authMiddleware, adminOnly, async (_req, res) => {
+  try {
+    const loans = await getLoanDataFromSheets();
+    const MARGIN = 1;
+
+    function parseNum(str) {
+      const n = parseFloat(String(str || '').replace(/[^0-9.]/g, ''));
+      return isNaN(n) ? 0 : n;
+    }
+
+    const results = [];
+    for (const loan of loans) {
+      const alerts = [];
+      const rowCount  = loan.row_count ?? 0;
+      const plazoNum  = parseFloat(loan.plazo) || 0;
+      const totalAPagar = parseNum(loan.total_a_pagar);
+      const cantidad    = parseNum(loan.cantidad);
+      const colM        = parseNum(loan.col_m);
+      const colQ        = parseFloat(loan.col_q) || 0;
+      const sumN        = loan.sum_col_n ?? 0;
+      const sumO        = loan.sum_col_o ?? 0;
+
+      if (plazoNum > 0 && plazoNum !== rowCount)
+        alerts.push({ regla: 1, msg: `Plazo ${plazoNum} ≠ filas ${rowCount}` });
+
+      if (totalAPagar > 0 && sumO > 0 && Math.abs(sumO - totalAPagar) > MARGIN)
+        alerts.push({ regla: 2, msg: `Suma col O ${sumO.toFixed(2)} ≠ total a pagar ${totalAPagar.toFixed(2)}` });
+
+      if (colM > 0 && sumN > 0 && Math.abs(sumN - colM) > MARGIN)
+        alerts.push({ regla: 3, msg: `Suma col N ${sumN.toFixed(2)} ≠ col M ${colM.toFixed(2)}` });
+
+      if (colM > 0 && cantidad > 0 && totalAPagar > 0 && Math.abs(colM + cantidad - totalAPagar) > MARGIN)
+        alerts.push({ regla: 4, msg: `Col M ${colM.toFixed(2)} + monto ${cantidad.toFixed(2)} = ${(colM+cantidad).toFixed(2)} ≠ total ${totalAPagar.toFixed(2)}` });
+
+      if (colQ > 0 && colQ !== rowCount)
+        alerts.push({ regla: 5, msg: `Col Q ${colQ} ≠ filas ${rowCount}` });
+
+      if (alerts.length > 0) {
+        results.push({
+          loan_id:       loan.loan_id,
+          nombre:        loan.nombre,
+          fondo:         loan.fondo,
+          estatus:       loan.estatus,
+          plazo:         loan.plazo,
+          cantidad:      loan.cantidad,
+          total_a_pagar: loan.total_a_pagar,
+          col_m:         loan.col_m,
+          col_q:         loan.col_q,
+          row_count:     loan.row_count,
+          alerts,
+        });
+      }
+    }
+
+    res.json({ total: results.length, items: results });
+  } catch(e) {
+    console.error('[loans/validate/all]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al validar préstamos' });
+  }
+});
+
 // GET /api/loans/history — historial con filtros y paginación
 router.get('/loans/history', authMiddleware, adminOnly, (req, res) => {
   try {

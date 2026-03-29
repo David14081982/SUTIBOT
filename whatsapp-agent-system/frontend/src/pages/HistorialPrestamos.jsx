@@ -445,6 +445,72 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
   );
 }
 
+// ─── Validaciones de consistencia por préstamo ────────────────────────────────
+const MARGIN = 1; // diferencia máxima permitida (1 peso)
+
+function runValidations(loan) {
+  const alerts = [];
+  const id = loan.loan_id;
+  const rows = loan.amortizacion || [];
+  const rowCount = rows.length;
+
+  // Regla 1: plazo declarado == número de filas
+  const plazoNum = parseFloat(loan.plazo) || 0;
+  if (plazoNum > 0 && plazoNum !== rowCount) {
+    alerts.push({
+      regla: 1,
+      msg: `Plazo declarado (${plazoNum}) no coincide con el número de filas registradas (${rowCount}).`,
+    });
+  }
+
+  // Regla 2: suma de col_o ≈ total_a_pagar
+  const totalAPagar = parseAmount(loan.total_a_pagar);
+  if (totalAPagar > 0) {
+    const sumO = rows.reduce((acc, r) => acc + parseAmount(r.col_o), 0);
+    if (sumO > 0 && Math.abs(sumO - totalAPagar) > MARGIN) {
+      alerts.push({
+        regla: 2,
+        msg: `Suma acumulada col O (${formatCurrency(sumO)}) difiere del total a pagar (${formatCurrency(totalAPagar)}).`,
+      });
+    }
+  }
+
+  // Regla 3: suma de col_n ≈ col_m (total intereses declarado)
+  const colM = parseAmount(loan.col_m);
+  if (colM > 0) {
+    const sumN = rows.reduce((acc, r) => acc + parseAmount(r.col_n), 0);
+    if (sumN > 0 && Math.abs(sumN - colM) > MARGIN) {
+      alerts.push({
+        regla: 3,
+        msg: `Suma acumulada col N (${formatCurrency(sumN)}) difiere del total en col M (${formatCurrency(colM)}).`,
+      });
+    }
+  }
+
+  // Regla 4: col_m + cantidad ≈ total_a_pagar
+  const cantidad = parseAmount(loan.cantidad);
+  if (colM > 0 && cantidad > 0 && totalAPagar > 0) {
+    const calc = colM + cantidad;
+    if (Math.abs(calc - totalAPagar) > MARGIN) {
+      alerts.push({
+        regla: 4,
+        msg: `Col M (${formatCurrency(colM)}) + Monto (${formatCurrency(cantidad)}) = ${formatCurrency(calc)}, pero total a pagar es ${formatCurrency(totalAPagar)}.`,
+      });
+    }
+  }
+
+  // Regla 5: col_q == número de filas
+  const colQ = parseFloat(loan.col_q) || 0;
+  if (colQ > 0 && colQ !== rowCount) {
+    alerts.push({
+      regla: 5,
+      msg: `Col Q declara ${colQ} pago${colQ !== 1 ? 's' : ''}, pero hay ${rowCount} fila${rowCount !== 1 ? 's' : ''} registradas.`,
+    });
+  }
+
+  return alerts;
+}
+
 // ─── Tabla de amortización (con edición) ───────────────────────────────────────
 function AmortizationView({ loanId, onBack }) {
   const [loan,       setLoan]       = useState(null);

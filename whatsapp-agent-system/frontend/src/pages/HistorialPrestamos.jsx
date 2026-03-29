@@ -527,9 +527,14 @@ function AmortizationView({ loanId, onBack }) {
       return;
     }
 
+    // Última fila del préstamo en la hoja (para insertar adyacente)
+    const lastSheetRow = (loan.amortizacion?.length > 0)
+      ? Math.max(...loan.amortizacion.map(r => r._sheet_row || 0)) || null
+      : null;
+
     setSaving(true);
     try {
-      await API.put(`/loans/catalog/${encodeURIComponent(loanId)}/amortization`, { updates, additions });
+      await API.put(`/loans/catalog/${encodeURIComponent(loanId)}/amortization`, { updates, additions, lastSheetRow });
       setSaveOk(true);
       setEditMode(false);
       // Recargar desde backend (caché invalidado)

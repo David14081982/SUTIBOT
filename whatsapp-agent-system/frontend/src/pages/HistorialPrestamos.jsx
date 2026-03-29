@@ -118,8 +118,21 @@ function isActive(loan) {
   return !INACTIVE_STATUSES.some(s => loan.estatus.toLowerCase().includes(s));
 }
 
+// ─── Helper: parsear fecha DD/MM/YYYY o YYYY-MM-DD a timestamp ───────────────
+function parseDate(str) {
+  if (!str) return 0;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return new Date(str).getTime();
+  if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(str)) {
+    const [d, m, y] = str.split('/');
+    return new Date(`${y}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`).getTime();
+  }
+  return 0;
+}
+
 // ─── Préstamos del usuario ──────────────────────────────────────────────────────
 function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
+  const [sortOrder, setSortOrder] = useState('');
+
   if (loading) return (
     <div className="flex items-center justify-center h-full">
       <RefreshCw className="w-6 h-6 text-text-muted animate-spin" />

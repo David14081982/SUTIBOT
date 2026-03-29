@@ -79,12 +79,16 @@ async function getLoanDataFromSheets() {
     const rows = res.data.values || [];
 
     // Agrupar filas por ID préstamo (columna C = índice 2)
+    // groupRowNums guarda el número de fila real en la hoja (base 1, +1 por encabezado)
     const groups = {};
-    for (const row of rows) {
+    const groupRowNums = {};
+    for (let i = 0; i < rows.length; i++) {
+      const row    = rows[i];
       const loanId = String(row[C.ID_PRESTAMO] || '').trim();
       if (!loanId) continue;
-      if (!groups[loanId]) groups[loanId] = [];
+      if (!groups[loanId]) { groups[loanId] = []; groupRowNums[loanId] = []; }
       groups[loanId].push(row);
+      groupRowNums[loanId].push(i + 2); // fila real en la hoja (1-based + encabezado)
     }
 
     // Construir objetos de préstamo

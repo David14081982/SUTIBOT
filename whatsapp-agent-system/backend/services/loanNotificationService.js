@@ -125,18 +125,23 @@ async function getLoanDataFromSheets() {
 
       if (!nombre) continue;
 
+      const colM = String(first[C.COL_M] || '').trim();
+      const colQ = String(first[C.COL_Q] || '').trim();
+
       const rowNums = groupRowNums[loanId];
       const amortizacion = groupRows
         .map((r, idx) => ({
           fecha:      String(r[C.FECHA_PAGO] || '').trim(),
           cuota:      String(r[C.CUOTA]      || '').trim(),
+          col_n:      String(r[C.COL_N]      || '').trim(),
+          col_o:      String(r[C.COL_O]      || '').trim(),
           _sheet_row: rowNums[idx],
         }))
         .filter(r => r.fecha && r.cuota);
 
       const estatus = String(first[C.ESTATUS] || '').trim();
 
-      loans.push({ loan_id: loanId, nombre, fondo, plazo, cantidad, total_a_pagar: totalAPagar, whatsapp, fecha_autorizacion: fechaAutorizacion, inicio_descuento: inicioDescuento, estatus, amortizacion });
+      loans.push({ loan_id: loanId, nombre, fondo, plazo, cantidad, total_a_pagar: totalAPagar, col_m: colM, col_q: colQ, whatsapp, fecha_autorizacion: fechaAutorizacion, inicio_descuento: inicioDescuento, estatus, amortizacion });
     }
 
     _loansCache     = loans;

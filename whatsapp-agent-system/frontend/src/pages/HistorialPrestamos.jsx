@@ -132,7 +132,29 @@ function parseDate(str) {
 
 // ─── Préstamos del usuario ──────────────────────────────────────────────────────
 function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
-  const [sortOrder, setSortOrder] = useState('');
+  const [filterFondo,   setFilterFondo]   = useState('');
+  const [filterEstatus, setFilterEstatus] = useState('');
+  const [sortBy,        setSortBy]        = useState('');
+  const [sortDir,       setSortDir]       = useState('asc');
+  const scrollRef = useRef(null);
+
+  // ESC para limpiar filtros
+  useEffect(() => {
+    function onKey(e) { if (e.key === 'Escape') clearAll(); }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  function clearAll() {
+    setFilterFondo(''); setFilterEstatus('');
+    setSortBy('');      setSortDir('asc');
+  }
+
+  function toggleSort(field) {
+    if (sortBy !== field)       { setSortBy(field); setSortDir('asc'); }
+    else if (sortDir === 'asc') { setSortDir('desc'); }
+    else                        { setSortBy(''); setSortDir('asc'); }
+  }
 
   if (loading) return (
     <div className="flex items-center justify-center h-full">
@@ -146,50 +168,55 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
     </div>
   );
 
-  // ── Cálculo de KPIs ──────────────────────────────────────────────────────────
-  const activeLoans      = loans.filter(isActive);
-  const totalPrestado    = loans.reduce((acc, l) => acc + parseAmount(l.cantidad), 0);
-  const deudaActiva      = activeLoans.reduce((acc, l) => acc + parseAmount(l.total_a_pagar), 0);
-  const cuotaQuincenal   = activeLoans.reduce((acc, l) => {
+  // ── KPIs ────────────────────────────────────────────────────────────────────
+  const activeLoans    = loans.filter(isActive);
+  const totalPrestado  = loans.reduce((acc, l) => acc + parseAmount(l.cantidad), 0);
+  const deudaActiva    = activeLoans.reduce((acc, l) => acc + parseAmount(l.total_a_pagar), 0);
+  const cuotaQuincenal = activeLoans.reduce((acc, l) => {
     const plazo = parseFloat(l.plazo) || 0;
-    const total = parseAmount(l.total_a_pagar);
-    return acc + (plazo > 0 ? total / plazo : 0);
+    return acc + (plazo > 0 ? parseAmount(l.total_a_pagar) / plazo : 0);
   }, 0);
-
   const kpis = [
-    {
-      label: 'Total préstamos',
-      value: loans.length,
-      sub:   `${activeLoans.length} activo${activeLoans.length !== 1 ? 's' : ''}`,
-      color: 'text-text-primary',
-      bg:    'bg-surface',
-    },
-    {
-      label: 'Total prestado',
-      value: formatCurrency(totalPrestado),
-      sub:   'suma de montos',
-      color: 'text-blue-700',
-      bg:    'bg-blue-50',
-    },
-    {
-      label: 'Deuda activa',
-      value: formatCurrency(deudaActiva),
-      sub:   'total a pagar activos',
-      color: 'text-amber-700',
-      bg:    'bg-amber-50',
-    },
-    {
-      label: 'Cuota quincenal',
-      value: formatCurrency(cuotaQuincenal),
-      sub:   'acumulada activos',
-      color: 'text-lime-700',
-      bg:    'bg-lime-50',
-    },
+    { label: 'Total préstamos', value: loans.length,              sub: `${activeLoans.length} activo${activeLoans.length !== 1 ? 's' : ''}`, color: 'text-text-primary', bg: 'bg-surface'   },
+    { label: 'Total prestado',  value: formatCurrency(totalPrestado),  sub: 'suma de montos',          color: 'text-blue-700',        bg: 'bg-blue-50'  },
+    { label: 'Deuda activa',    value: formatCurrency(deudaActiva),    sub: 'total a pagar activos',   color: 'text-amber-700',       bg: 'bg-amber-50' },
+    { label: 'Cuota quincenal', value: formatCurrency(cuotaQuincenal), sub: 'acumulada activos',       color: 'text-lime-700',        bg: 'bg-lime-50'  },
   ];
+
+  // ── Opciones únicas para dropdowns ──────────────────────────────────────────
+  const fondoOptions   = [...new Set(loans.map(l => l.fondo).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+  const estatusOptions = [...new Set(loans.map(l => l.estatus).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+
+  // ── Filtrado + ordenamiento ──────────────────────────────────────────────────
+  const filtered = [...loans]
+    .filter(l => !filterFondo   || l.fondo   === filterFondo)
+    .filter(l => !filterEstatus || l.estatus === filterEstatus)
+    .sort((a, b) => {
+      if (!sortBy) return 0;
+      if (sortBy === 'inicio_descuento') {
+        const diff = parseDate(a.inicio_descuento) - parseDate(b.inicio_descuento);
+        return sortDir === 'asc' ? diff : -diff;
+      }
+      const va  = (a[sortBy] || '').toString();
+      const vb  = (b[sortBy] || '').toString();
+      const cmp = va.localeCompare(vb, 'es');
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+
+  const hasFilters = !!(filterFondo || filterEstatus || sortBy);
+
+  // ── Icono de ordenamiento ────────────────────────────────────────────────────
+  function SortIcon({ field }) {
+    if (sortBy !== field) return <ArrowUpDown className="w-3 h-3 opacity-30" />;
+    return sortDir === 'asc'
+      ? <ArrowUp   className="w-3 h-3 text-lime-600" />
+      : <ArrowDown className="w-3 h-3 text-lime-600" />;
+  }
 
   return (
     <div className="flex flex-col h-full">
-      {/* Header usuario */}
+
+      {/* ── Header usuario ─────────────────────────────────────────────────── */}
       <div className="px-6 py-4 border-b border-surface-border flex-shrink-0 bg-white">
         <div className="flex items-center gap-2">
           <div className="w-8 h-8 rounded-full bg-lime-100 flex items-center justify-center">
@@ -202,7 +229,7 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
         </div>
       </div>
 
-      {/* KPI cards */}
+      {/* ── KPI cards ──────────────────────────────────────────────────────── */}
       {loans.length > 0 && (
         <div className="px-4 pt-4 pb-2 grid grid-cols-2 gap-2 flex-shrink-0 border-b border-surface-border bg-white">
           {kpis.map(k => (
@@ -215,38 +242,130 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
         </div>
       )}
 
-      {/* Filtro de orden por inicio de descuento */}
+      {/* ── Panel de filtros fijo ───────────────────────────────────────────── */}
       {loans.length > 0 && (
-        <div className="px-4 py-2.5 flex items-center gap-3 border-b border-surface-border bg-surface flex-shrink-0">
-          <Calendar className="w-3.5 h-3.5 text-text-muted flex-shrink-0" />
-          <span className="text-xs text-text-muted whitespace-nowrap">Inicio de descuento</span>
-          <select
-            value={sortOrder}
-            onChange={e => setSortOrder(e.target.value)}
-            className="flex-1 text-xs bg-surface-card border border-surface-border rounded-lg px-2 py-1.5 focus:outline-none focus:border-lime-400 text-text-primary"
-          >
-            <option value="">Sin ordenar</option>
-            <option value="asc">Más antiguo primero</option>
-            <option value="desc">Más reciente primero</option>
-          </select>
+        <div className="flex-shrink-0 border-b border-surface-border bg-surface px-4 py-3 space-y-2.5">
+
+          {/* Fila 1: Fondo + Estatus */}
+          <div className="grid grid-cols-2 gap-2">
+
+            {/* Fondo */}
+            <div>
+              <button
+                onClick={() => toggleSort('fondo')}
+                className={clsx(
+                  'flex items-center gap-1 mb-1.5 text-xs font-medium transition-colors',
+                  sortBy === 'fondo' ? 'text-lime-700' : 'text-text-secondary hover:text-lime-600'
+                )}
+              >
+                Fondo <SortIcon field="fondo" />
+              </button>
+              <select
+                value={filterFondo}
+                onChange={e => setFilterFondo(e.target.value)}
+                className={clsx(
+                  'w-full text-xs border rounded-lg px-2 py-1.5 focus:outline-none focus:border-lime-400 transition-colors',
+                  filterFondo
+                    ? 'bg-lime-50 border-lime-300 text-lime-700 font-medium'
+                    : 'bg-surface-card border-surface-border text-text-primary'
+                )}
+              >
+                <option value="">Todos</option>
+                {fondoOptions.map(v => <option key={v} value={v}>{v}</option>)}
+              </select>
+            </div>
+
+            {/* Estatus */}
+            <div>
+              <button
+                onClick={() => toggleSort('estatus')}
+                className={clsx(
+                  'flex items-center gap-1 mb-1.5 text-xs font-medium transition-colors',
+                  sortBy === 'estatus' ? 'text-lime-700' : 'text-text-secondary hover:text-lime-600'
+                )}
+              >
+                Estatus <SortIcon field="estatus" />
+              </button>
+              <select
+                value={filterEstatus}
+                onChange={e => setFilterEstatus(e.target.value)}
+                className={clsx(
+                  'w-full text-xs border rounded-lg px-2 py-1.5 focus:outline-none focus:border-lime-400 transition-colors',
+                  filterEstatus
+                    ? 'bg-lime-50 border-lime-300 text-lime-700 font-medium'
+                    : 'bg-surface-card border-surface-border text-text-primary'
+                )}
+              >
+                <option value="">Todos</option>
+                {estatusOptions.map(v => <option key={v} value={v}>{v}</option>)}
+              </select>
+            </div>
+          </div>
+
+          {/* Fila 2: Inicio descuento + contador + limpiar */}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => toggleSort('inicio_descuento')}
+              className={clsx(
+                'flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-colors',
+                sortBy === 'inicio_descuento'
+                  ? 'bg-lime-50 border-lime-300 text-lime-700 font-medium'
+                  : 'bg-surface-card border-surface-border text-text-secondary hover:border-lime-300 hover:text-lime-600'
+              )}
+            >
+              <Calendar className="w-3 h-3" />
+              Inicio descuento
+              <SortIcon field="inicio_descuento" />
+            </button>
+
+            <div className="flex items-center gap-2 ml-auto">
+              <span className={clsx(
+                'text-xs tabular-nums',
+                hasFilters ? 'text-lime-700 font-semibold' : 'text-text-muted'
+              )}>
+                {filtered.length}{hasFilters && ` de ${loans.length}`}
+              </span>
+
+              {hasFilters && (
+                <button
+                  onClick={clearAll}
+                  title="Limpiar filtros (ESC)"
+                  className="flex items-center gap-1 text-xs text-text-secondary hover:text-red-500 px-2 py-1 rounded-lg border border-surface-border hover:border-red-200 bg-surface-card transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                  Limpiar
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-3">
+      {/* ── Lista de préstamos ─────────────────────────────────────────────── */}
+      <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-3">
+
         {loans.length === 0 && (
           <div className="text-center py-12 text-text-muted">
             <DollarSign className="w-10 h-10 mx-auto mb-2 opacity-30" />
             <p className="text-sm">Sin préstamos registrados</p>
           </div>
         )}
-        {[...loans]
-          .sort((a, b) => {
-            if (!sortOrder) return 0;
-            const da = parseDate(a.inicio_descuento);
-            const db = parseDate(b.inicio_descuento);
-            return sortOrder === 'asc' ? da - db : db - da;
-          })
-          .map(loan => (
+
+        {loans.length > 0 && filtered.length === 0 && (
+          <div className="text-center py-12 text-text-muted">
+            <SlidersHorizontal className="w-10 h-10 mx-auto mb-2 opacity-30" />
+            <p className="text-sm font-medium text-text-primary">Sin resultados</p>
+            <p className="text-xs mt-1">Ningún préstamo coincide con los filtros activos</p>
+            <button
+              onClick={clearAll}
+              className="mt-3 text-xs text-lime-600 hover:text-lime-700 hover:underline"
+            >
+              Limpiar filtros
+            </button>
+          </div>
+        )}
+
+        {filtered.map(loan => (
           <button
             key={loan.loan_id}
             onClick={() => onSelect(loan.loan_id)}
@@ -259,17 +378,27 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 mb-2">
+                <div className="flex items-center flex-wrap gap-1.5 mb-2">
                   <span className="text-xs font-mono bg-surface border border-surface-border px-2 py-0.5 rounded-lg text-text-secondary">
                     #{loan.loan_id}
                   </span>
                   {loan.fondo && (
-                    <span className="text-xs bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">
+                    <span className={clsx(
+                      'text-xs px-2 py-0.5 rounded-full border',
+                      filterFondo === loan.fondo
+                        ? 'bg-lime-50 text-lime-700 border-lime-300'
+                        : 'bg-blue-50 text-blue-700 border-blue-200'
+                    )}>
                       {loan.fondo}
                     </span>
                   )}
                   {loan.estatus && (
-                    <span className="text-xs bg-surface text-text-muted border border-surface-border px-2 py-0.5 rounded-full">
+                    <span className={clsx(
+                      'text-xs px-2 py-0.5 rounded-full border',
+                      filterEstatus === loan.estatus
+                        ? 'bg-lime-50 text-lime-700 border-lime-300'
+                        : 'bg-surface text-text-muted border-surface-border'
+                    )}>
                       {loan.estatus}
                     </span>
                   )}
@@ -296,7 +425,7 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
                   )}
                   {loan.inicio_descuento && (
                     <div className="flex items-center gap-1 text-text-secondary col-span-2">
-                      <Calendar className="w-3 h-3 text-lime-500" />
+                      <Calendar className={clsx('w-3 h-3', sortBy === 'inicio_descuento' ? 'text-lime-500' : 'text-text-muted')} />
                       <span className="text-text-muted">Inicio desc.:</span>
                       <span className="font-medium text-text-primary">{loan.inicio_descuento}</span>
                     </div>

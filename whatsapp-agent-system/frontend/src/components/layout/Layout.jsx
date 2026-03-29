@@ -25,6 +25,7 @@ const NAV = [
   { to: '/faq',                 icon: BookOpen,   label: 'FAQ',                  screenKey: 'faq'                },
   { to: '/prestamos',           icon: DollarSign, label: 'Préstamos',            screenKey: 'prestamos'          },
   { to: '/loan-notifications',  icon: BellRing,     label: 'Notif. Préstamos',     screenKey: 'loan-notifications' },
+  { to: '/historial-prestamos', icon: History,      label: 'Historial de Préstamos', screenKey: 'historial-prestamos' },
   { to: '/account-state',       icon: ReceiptText,  label: 'Estado de Cuenta',     screenKey: 'account-state'      },
   { to: '/birthdays',           icon: Gift,         label: 'Cumpleaños',           screenKey: 'birthdays'          },
   { to: '/whatsapp',            icon: QrCode,     label: 'WhatsApp',             screenKey: 'whatsapp'           },

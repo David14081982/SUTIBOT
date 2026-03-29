@@ -733,6 +733,46 @@ router.post('/loans/resume', authMiddleware, adminOnly, (_req, res) => {
   }
 });
 
+// GET /api/loans/history — historial con filtros y paginación
+router.get('/loans/history', authMiddleware, adminOnly, (req, res) => {
+  try {
+    const page      = Math.max(1, parseInt(req.query.page)  || 1);
+    const limit     = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+    const offset    = (page - 1) * limit;
+    const status    = req.query.status    || null;
+    const search    = req.query.search    || null;
+    const date_from = req.query.date_from || null;
+    const date_to   = req.query.date_to   || null;
+
+    const conditions = [];
+    const params     = [];
+
+    if (status) { conditions.push('status = ?'); params.push(status); }
+    if (search) {
+      conditions.push('(nombre LIKE ? OR loan_id LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`);
+    }
+    if (date_from) { conditions.push("DATE(sent_at) >= DATE(?)"); params.push(date_from); }
+    if (date_to)   { conditions.push("DATE(sent_at) <= DATE(?)"); params.push(date_to); }
+
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+
+    const countRow = db.prepare(`SELECT COUNT(*) as t FROM loan_notification_log ${where}`).get(...params);
+    const rows     = db.prepare(`SELECT * FROM loan_notification_log ${where} ORDER BY sent_at DESC LIMIT ? OFFSET ?`).all(...params, limit, offset);
+
+    res.json({
+      data:       rows,
+      total:      countRow ? countRow.t : 0,
+      page,
+      limit,
+      totalPages: Math.ceil((countRow ? countRow.t : 0) / limit),
+    });
+  } catch(e) {
+    console.error('[loans/history]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar historial' });
+  }
+});
+
 // GET /api/loans/log
 router.get('/loans/log', authMiddleware, adminOnly, (_req, res) => {
   try {

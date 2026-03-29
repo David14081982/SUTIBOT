@@ -100,6 +100,24 @@ function UserList({ users, loading, error, selected, onSelect }) {
   );
 }
 
+// ─── Helpers numéricos ────────────────────────────────────────────────────────
+function parseAmount(str) {
+  if (!str) return 0;
+  const n = parseFloat(String(str).replace(/[^0-9.]/g, ''));
+  return isNaN(n) ? 0 : n;
+}
+
+function formatCurrency(amount) {
+  if (amount === 0) return '—';
+  return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 }).format(amount);
+}
+
+const INACTIVE_STATUSES = ['pagado', 'liquidado', 'cancelado', 'cerrado', 'vencido'];
+function isActive(loan) {
+  if (!loan.estatus) return true;
+  return !INACTIVE_STATUSES.some(s => loan.estatus.toLowerCase().includes(s));
+}
+
 // ─── Préstamos del usuario ──────────────────────────────────────────────────────
 function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
   if (loading) return (
@@ -114,8 +132,50 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
     </div>
   );
 
+  // ── Cálculo de KPIs ──────────────────────────────────────────────────────────
+  const activeLoans      = loans.filter(isActive);
+  const totalPrestado    = loans.reduce((acc, l) => acc + parseAmount(l.cantidad), 0);
+  const deudaActiva      = activeLoans.reduce((acc, l) => acc + parseAmount(l.total_a_pagar), 0);
+  const cuotaQuincenal   = activeLoans.reduce((acc, l) => {
+    const plazo = parseFloat(l.plazo) || 0;
+    const total = parseAmount(l.total_a_pagar);
+    return acc + (plazo > 0 ? total / plazo : 0);
+  }, 0);
+
+  const kpis = [
+    {
+      label: 'Total préstamos',
+      value: loans.length,
+      sub:   `${activeLoans.length} activo${activeLoans.length !== 1 ? 's' : ''}`,
+      color: 'text-text-primary',
+      bg:    'bg-surface',
+    },
+    {
+      label: 'Total prestado',
+      value: formatCurrency(totalPrestado),
+      sub:   'suma de montos',
+      color: 'text-blue-700',
+      bg:    'bg-blue-50',
+    },
+    {
+      label: 'Deuda activa',
+      value: formatCurrency(deudaActiva),
+      sub:   'total a pagar activos',
+      color: 'text-amber-700',
+      bg:    'bg-amber-50',
+    },
+    {
+      label: 'Cuota quincenal',
+      value: formatCurrency(cuotaQuincenal),
+      sub:   'acumulada activos',
+      color: 'text-lime-700',
+      bg:    'bg-lime-50',
+    },
+  ];
+
   return (
     <div className="flex flex-col h-full">
+      {/* Header usuario */}
       <div className="px-6 py-4 border-b border-surface-border flex-shrink-0">
         <div className="flex items-center gap-2">
           <div className="w-8 h-8 rounded-full bg-lime-100 flex items-center justify-center">
@@ -127,6 +187,19 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
           </div>
         </div>
       </div>
+
+      {/* KPI cards */}
+      {loans.length > 0 && (
+        <div className="px-4 pt-4 pb-2 grid grid-cols-2 gap-2 flex-shrink-0 border-b border-surface-border">
+          {kpis.map(k => (
+            <div key={k.label} className={`${k.bg} rounded-xl px-3 py-2.5 border border-surface-border`}>
+              <p className="text-xs text-text-muted mb-0.5">{k.label}</p>
+              <p className={`text-sm font-bold ${k.color} leading-tight`}>{k.value}</p>
+              <p className="text-xs text-text-muted mt-0.5">{k.sub}</p>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         {loans.length === 0 && (

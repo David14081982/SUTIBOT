@@ -138,6 +138,10 @@ async function getLoanDataFromSheets() {
         const n = parseFloat(String(r[C.COL_O] || '').replace(/[^0-9.]/g, ''));
         return acc + (isNaN(n) ? 0 : n);
       }, 0);
+      const sumColB  = groupRows.reduce((acc, r) => {
+        const n = parseFloat(String(r[C.CUOTA] || '').replace(/[^0-9.]/g, ''));
+        return acc + (isNaN(n) ? 0 : n);
+      }, 0);
 
       const rowNums = groupRowNums[loanId];
       const amortizacion = groupRows

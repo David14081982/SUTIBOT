@@ -785,10 +785,10 @@ router.get('/loans/catalog/by-user', authMiddleware, adminOnly, async (req, res)
 // PUT /api/loans/catalog/:loanId/amortization — editar tabla de amortización en Sheets
 router.put('/loans/catalog/:loanId/amortization', authMiddleware, adminOnly, async (req, res) => {
   try {
-    const { updates = [], additions = [] } = req.body;
+    const { updates = [], additions = [], lastSheetRow = null } = req.body;
     const loanId = req.params.loanId;
 
-    // Validar updates: cada item debe tener _sheet_row (número), fecha y cuota
+    // Validar updates
     for (const u of updates) {
       if (!u._sheet_row || typeof u._sheet_row !== 'number')
         return res.status(400).json({ error: `update inválido: _sheet_row requerido (número)` });
@@ -800,8 +800,11 @@ router.put('/loans/catalog/:loanId/amortization', authMiddleware, adminOnly, asy
       if (!a.fecha || !a.cuota)
         return res.status(400).json({ error: `addition inválida: fecha y cuota requeridos` });
     }
+    // Validar lastSheetRow
+    if (additions.length > 0 && lastSheetRow !== null && typeof lastSheetRow !== 'number')
+      return res.status(400).json({ error: 'lastSheetRow debe ser un número' });
 
-    const result = await updateLoanAmortization(loanId, updates, additions);
+    const result = await updateLoanAmortization(loanId, updates, additions, lastSheetRow);
     res.json(result);
   } catch(e) {
     console.error('[loans/catalog/:loanId/amortization PUT]', e.message || e);

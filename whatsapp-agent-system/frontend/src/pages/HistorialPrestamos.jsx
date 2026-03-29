@@ -479,7 +479,7 @@ function runValidations(loan) {
   // Regla 3: suma de col_n ≈ col_m (total intereses declarado)
   const colM = parseAmount(loan.col_m);
   if (colM > 0) {
-    const sumN = rows.reduce((acc, r) => acc + parseAmount(r.col_n), 0);
+    const sumN = loan.sum_col_n ?? rows.reduce((acc, r) => acc + parseAmount(r.col_n), 0);
     if (sumN > 0 && Math.abs(sumN - colM) > MARGIN) {
       alerts.push({
         regla: 3,

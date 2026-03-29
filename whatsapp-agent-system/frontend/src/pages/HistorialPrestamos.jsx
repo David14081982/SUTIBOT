@@ -467,7 +467,7 @@ function runValidations(loan) {
   // Regla 2: suma de col_o ≈ total_a_pagar
   const totalAPagar = parseAmount(loan.total_a_pagar);
   if (totalAPagar > 0) {
-    const sumO = rows.reduce((acc, r) => acc + parseAmount(r.col_o), 0);
+    const sumO = loan.sum_col_o ?? rows.reduce((acc, r) => acc + parseAmount(r.col_o), 0);
     if (sumO > 0 && Math.abs(sumO - totalAPagar) > MARGIN) {
       alerts.push({
         regla: 2,

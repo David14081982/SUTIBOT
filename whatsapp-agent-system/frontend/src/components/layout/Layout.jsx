@@ -9,7 +9,7 @@ import {
   MessageSquare, BarChart2, Users, BookOpen, Cpu,
   LogOut, Wifi, WifiOff, QrCode, Bell, Gift,
   Bot, ChevronLeft, ChevronRight, Settings, DollarSign,
-  Database, BellRing, ReceiptText, History,
+  Database, BellRing, ReceiptText, History, ShieldAlert,
 } from 'lucide-react';
 import clsx from 'clsx';
 

@@ -17,6 +17,10 @@ const C = {
   CANTIDAD:           9,   // J
   TOTAL_A_PAGAR:      10,  // K
   INICIO_DESCUENTO:   11,  // L
+  COL_M:              12,  // M — total intereses/comisiones del préstamo
+  COL_N:              13,  // N — valor parcial por fila (ej. interés por cuota)
+  COL_O:              14,  // O — acumulado de pagos por fila
+  COL_Q:              16,  // Q — contador declarado de pagos
   WHATSAPP:           33,  // AH
   FECHA_AUTORIZACION: 34,  // AI
   ESTATUS:            23,  // X

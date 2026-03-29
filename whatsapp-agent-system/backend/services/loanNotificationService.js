@@ -23,6 +23,16 @@ const C = {
 
 let sheetsClient = null;
 
+// ─── CACHÉ EN MEMORIA ─────────────────────────────────────────────────────────
+let _loansCache     = null;
+let _loansCacheTime = 0;
+const LOANS_CACHE_TTL = 5 * 60 * 1000; // 5 minutos
+
+function invalidateLoansCache() {
+  _loansCache     = null;
+  _loansCacheTime = 0;
+}
+
 async function getSheetsClient() {
   if (sheetsClient) return sheetsClient;
   const auth = new google.auth.JWT({

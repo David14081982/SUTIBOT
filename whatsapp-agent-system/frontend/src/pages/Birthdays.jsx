@@ -524,7 +524,7 @@ export default function Birthdays() {
                           </span>}
                     </td>
                     <td className="px-5 py-3 text-right text-text-muted text-xs">
-                      {new Date(entry.sent_at).toLocaleString('es-MX', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' })}
+                      {new Date(entry.sent_at + 'Z').toLocaleString('es-MX', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit', timeZone:'America/Hermosillo' })}
                     </td>
                   </tr>
                 ))}

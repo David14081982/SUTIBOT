@@ -1,10 +1,11 @@
 // src/pages/HistorialPrestamos.jsx
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import API from '../lib/api';
 import {
   History, User, Search, ChevronRight, ChevronLeft,
   RefreshCw, AlertCircle, DollarSign, Calendar, Hash,
-  Phone, CreditCard, Users,
+  Phone, CreditCard, Users, X, ArrowUp, ArrowDown,
+  ArrowUpDown, SlidersHorizontal,
 } from 'lucide-react';
 import clsx from 'clsx';
 

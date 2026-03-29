@@ -113,10 +113,12 @@ async function getLoanDataFromSheets() {
       loans.push({ loan_id: loanId, nombre, fondo, plazo, cantidad, total_a_pagar: totalAPagar, whatsapp, fecha_autorizacion: fechaAutorizacion, estatus, amortizacion });
     }
 
+    _loansCache     = loans;
+    _loansCacheTime = Date.now();
     return loans;
   } catch (err) {
     console.error('❌ Error leyendo HISTORIAL P V2:', err.message);
-    return [];
+    return _loansCache || []; // Si falla, devolver caché anterior si existe
   }
 }
 

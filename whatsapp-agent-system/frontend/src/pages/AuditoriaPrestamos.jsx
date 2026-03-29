@@ -26,7 +26,7 @@ function formatCurrency(str) {
 }
 
 function exportCSV(items) {
-  const headers = ['ID Préstamo', 'Nombre', 'Fondo', 'Estatus', 'Plazo', 'Monto', 'Total a Pagar', 'R1', 'R2', 'R3', 'R4', 'R5', 'Detalle'];
+  const headers = ['ID Préstamo', 'Nombre', 'Fondo', 'Estatus', 'Plazo', 'Monto', 'Total a Pagar', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'Detalle'];
   const rows = items.map(item => {
     const failSet = new Set(item.alerts.map(a => a.regla));
     return [
@@ -42,6 +42,7 @@ function exportCSV(items) {
       failSet.has(3) ? 'FALLA' : 'OK',
       failSet.has(4) ? 'FALLA' : 'OK',
       failSet.has(5) ? 'FALLA' : 'OK',
+      failSet.has(6) ? 'FALLA' : 'OK',
       item.alerts.map(a => a.msg).join(' | '),
     ];
   });

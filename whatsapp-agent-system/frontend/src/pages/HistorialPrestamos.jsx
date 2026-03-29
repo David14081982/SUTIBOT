@@ -293,6 +293,13 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
                       <span>{loan.fecha_autorizacion}</span>
                     </div>
                   )}
+                  {loan.inicio_descuento && (
+                    <div className="flex items-center gap-1 text-text-secondary col-span-2">
+                      <Calendar className="w-3 h-3 text-lime-500" />
+                      <span className="text-text-muted">Inicio desc.:</span>
+                      <span className="font-medium text-text-primary">{loan.inicio_descuento}</span>
+                    </div>
+                  )}
                 </div>
               </div>
               <ChevronRight className={clsx(

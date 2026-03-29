@@ -734,6 +734,63 @@ router.post('/loans/resume', authMiddleware, adminOnly, (_req, res) => {
   }
 });
 
+// ─── CATÁLOGO DE PRÉSTAMOS (Historial desde Sheets) ──────────────────────────
+
+// GET /api/loans/catalog/users — lista de usuarios únicos (col E) desde Sheets
+router.get('/loans/catalog/users', authMiddleware, adminOnly, async (_req, res) => {
+  try {
+    const loans = await getLoanDataFromSheets();
+    const userMap = new Map();
+    for (const loan of loans) {
+      if (!userMap.has(loan.nombre)) {
+        userMap.set(loan.nombre, { nombre: loan.nombre, total_prestamos: 0 });
+      }
+      userMap.get(loan.nombre).total_prestamos++;
+    }
+    const users = Array.from(userMap.values())
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    res.json(users);
+  } catch(e) {
+    console.error('[loans/catalog/users]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar usuarios' });
+  }
+});
+
+// GET /api/loans/catalog/by-user?nombre=X — préstamos de un usuario (sin amortización)
+router.get('/loans/catalog/by-user', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const { nombre } = req.query;
+    if (!nombre) return res.status(400).json({ error: 'nombre es requerido' });
+    const loans = await getLoanDataFromSheets();
+    const userLoans = loans
+      .filter(l => l.nombre === nombre)
+      .map(({ amortizacion, ...rest }) => rest)
+      .sort((a, b) => {
+        // Ordenar por fecha_autorizacion descendente
+        const da = a.fecha_autorizacion || '';
+        const db2 = b.fecha_autorizacion || '';
+        return db2.localeCompare(da);
+      });
+    res.json(userLoans);
+  } catch(e) {
+    console.error('[loans/catalog/by-user]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar préstamos del usuario' });
+  }
+});
+
+// GET /api/loans/catalog/:loanId — amortización completa de un préstamo
+router.get('/loans/catalog/:loanId', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const loans = await getLoanDataFromSheets();
+    const loan  = loans.find(l => String(l.loan_id) === String(req.params.loanId));
+    if (!loan) return res.status(404).json({ error: 'Préstamo no encontrado' });
+    res.json(loan);
+  } catch(e) {
+    console.error('[loans/catalog/:loanId]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar préstamo' });
+  }
+});
+
 // GET /api/loans/history — historial con filtros y paginación
 router.get('/loans/history', authMiddleware, adminOnly, (req, res) => {
   try {

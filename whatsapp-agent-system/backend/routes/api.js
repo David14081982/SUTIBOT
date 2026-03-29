@@ -782,6 +782,33 @@ router.get('/loans/catalog/by-user', authMiddleware, adminOnly, async (req, res)
   }
 });
 
+// PUT /api/loans/catalog/:loanId/amortization — editar tabla de amortización en Sheets
+router.put('/loans/catalog/:loanId/amortization', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const { updates = [], additions = [] } = req.body;
+    const loanId = req.params.loanId;
+
+    // Validar updates: cada item debe tener _sheet_row (número), fecha y cuota
+    for (const u of updates) {
+      if (!u._sheet_row || typeof u._sheet_row !== 'number')
+        return res.status(400).json({ error: `update inválido: _sheet_row requerido (número)` });
+      if (!u.fecha || !u.cuota)
+        return res.status(400).json({ error: `update inválido: fecha y cuota requeridos` });
+    }
+    // Validar additions
+    for (const a of additions) {
+      if (!a.fecha || !a.cuota)
+        return res.status(400).json({ error: `addition inválida: fecha y cuota requeridos` });
+    }
+
+    const result = await updateLoanAmortization(loanId, updates, additions);
+    res.json(result);
+  } catch(e) {
+    console.error('[loans/catalog/:loanId/amortization PUT]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al guardar cambios en la hoja' });
+  }
+});
+
 // GET /api/loans/catalog/:loanId — amortización completa de un préstamo
 router.get('/loans/catalog/:loanId', authMiddleware, adminOnly, async (req, res) => {
   try {

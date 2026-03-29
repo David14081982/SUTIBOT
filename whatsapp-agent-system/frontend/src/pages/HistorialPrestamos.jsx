@@ -466,6 +466,12 @@ function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
                       {loan.estatus}
                     </span>
                   )}
+                  {loanAlerts[loan.loan_id]?.length > 0 && (
+                    <span className="flex items-center gap-0.5 text-xs px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 font-medium">
+                      <AlertCircle className="w-2.5 h-2.5" />
+                      {loanAlerts[loan.loan_id].length}
+                    </span>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">

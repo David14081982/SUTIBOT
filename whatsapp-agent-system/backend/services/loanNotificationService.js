@@ -16,6 +16,7 @@ const C = {
   PLAZO:              8,   // I
   CANTIDAD:           9,   // J
   TOTAL_A_PAGAR:      10,  // K
+  INICIO_DESCUENTO:   11,  // L
   WHATSAPP:           33,  // AH
   FECHA_AUTORIZACION: 34,  // AI
   ESTATUS:            23,  // X

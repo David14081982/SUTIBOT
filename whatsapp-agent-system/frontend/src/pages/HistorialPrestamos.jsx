@@ -1,271 +1,312 @@
 // src/pages/HistorialPrestamos.jsx
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
 import API from '../lib/api';
 import {
-  History, CheckCircle, XCircle, RefreshCw, Search,
-  ChevronLeft, ChevronRight, Filter, X,
+  History, User, Search, ChevronRight, ChevronLeft,
+  RefreshCw, AlertCircle, DollarSign, Calendar, Hash,
+  Phone, CreditCard, Users,
 } from 'lucide-react';
 import clsx from 'clsx';
 
-const PAGE_SIZE = 20;
+// ─── Panel izquierdo: lista de usuarios ────────────────────────────────────────
+function UserList({ users, loading, error, selected, onSelect }) {
+  const [search, setSearch] = useState('');
 
-export default function HistorialPrestamos() {
-  const [rows,       setRows]       = useState([]);
-  const [stats,      setStats]      = useState(null);
-  const [total,      setTotal]      = useState(0);
-  const [totalPages, setTotalPages] = useState(1);
-  const [page,       setPage]       = useState(1);
-  const [loading,    setLoading]    = useState(false);
-  const [error,      setError]      = useState(null);
-
-  // Filtros
-  const [search,    setSearch]    = useState('');
-  const [status,    setStatus]    = useState('');
-  const [dateFrom,  setDateFrom]  = useState('');
-  const [dateTo,    setDateTo]    = useState('');
-
-  // Valores aplicados (se actualizan al buscar)
-  const [applied, setApplied] = useState({ search: '', status: '', dateFrom: '', dateTo: '' });
-
-  const hasActiveFilters = applied.search || applied.status || applied.dateFrom || applied.dateTo;
-
-  const load = useCallback(async (p = 1, filters = applied) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const params = { page: p, limit: PAGE_SIZE };
-      if (filters.status)   params.status    = filters.status;
-      if (filters.search)   params.search    = filters.search;
-      if (filters.dateFrom) params.date_from = filters.dateFrom;
-      if (filters.dateTo)   params.date_to   = filters.dateTo;
-
-      const [histRes, statsRes] = await Promise.all([
-        API.get('/loans/history', { params }),
-        API.get('/loans/stats'),
-      ]);
-      setRows(histRes.data.data);
-      setTotal(histRes.data.total);
-      setTotalPages(histRes.data.totalPages);
-      setPage(p);
-      setStats(statsRes.data);
-    } catch(err) {
-      setError(err.response?.data?.error || 'Error al cargar historial');
-    } finally {
-      setLoading(false);
-    }
-  }, [applied]);
-
-  useEffect(() => { load(1, { search: '', status: '', dateFrom: '', dateTo: '' }); }, []);
-
-  function applyFilters() {
-    const f = { search, status, dateFrom, dateTo };
-    setApplied(f);
-    load(1, f);
-  }
-
-  function clearFilters() {
-    setSearch(''); setStatus(''); setDateFrom(''); setDateTo('');
-    const empty = { search: '', status: '', dateFrom: '', dateTo: '' };
-    setApplied(empty);
-    load(1, empty);
-  }
-
-  function handlePageChange(p) {
-    load(p, applied);
-  }
-
-  const statCards = stats ? [
-    { label: 'Total registros', value: stats.total,  color: 'text-text-secondary' },
-    { label: 'Enviados',        value: stats.sent,   color: 'text-lime-700'       },
-    { label: 'Errores',         value: stats.errors, color: 'text-red-600'        },
-    { label: 'Hoy',             value: stats.today,  color: 'text-blue-600'       },
-  ] : [];
+  const filtered = users.filter(u =>
+    u.nombre.toLowerCase().includes(search.toLowerCase())
+  );
 
   return (
-    <div className="p-6 max-w-5xl mx-auto">
-
+    <div className="flex flex-col h-full">
       {/* Header */}
-      <div className="mb-6">
-        <div className="flex items-center gap-3 mb-1">
-          <div className="w-8 h-8 bg-lime-50 border border-lime-200 rounded-xl flex items-center justify-center">
-            <History className="w-4 h-4 text-lime-700" />
-          </div>
-          <h1 className="text-xl font-bold text-text-primary">Historial de Préstamos</h1>
-        </div>
-        <p className="text-text-muted text-sm ml-11">
-          Registro completo de notificaciones enviadas a titulares de préstamos
+      <div className="px-4 py-3 border-b border-surface-border flex-shrink-0">
+        <p className="text-xs font-semibold text-text-muted uppercase tracking-wide mb-2">
+          Titulares
         </p>
+        <div className="relative">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-text-muted" />
+          <input
+            type="text"
+            placeholder="Buscar titular…"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            className="w-full pl-8 pr-3 py-1.5 text-xs bg-surface border border-surface-border rounded-lg focus:outline-none focus:border-lime-400 text-text-primary placeholder:text-text-muted"
+          />
+        </div>
       </div>
 
-      {/* Stats */}
-      {stats && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
-          {statCards.map(s => (
-            <div key={s.label} className="bg-surface-card border border-surface-border rounded-2xl px-4 py-3 text-center shadow-card">
-              <p className={clsx('text-2xl font-bold', s.color)}>{s.value}</p>
-              <p className="text-text-muted text-xs mt-0.5">{s.label}</p>
+      {/* Lista */}
+      <div className="flex-1 overflow-y-auto">
+        {loading && (
+          <div className="flex items-center justify-center py-10">
+            <RefreshCw className="w-5 h-5 text-text-muted animate-spin" />
+          </div>
+        )}
+        {error && !loading && (
+          <div className="p-4 text-center">
+            <AlertCircle className="w-8 h-8 text-red-400 mx-auto mb-2" />
+            <p className="text-xs text-red-500">{error}</p>
+          </div>
+        )}
+        {!loading && !error && filtered.length === 0 && (
+          <div className="p-4 text-center text-text-muted">
+            <Users className="w-8 h-8 mx-auto mb-2 opacity-30" />
+            <p className="text-xs">{search ? 'Sin resultados' : 'Sin titulares'}</p>
+          </div>
+        )}
+        {!loading && !error && filtered.map(u => (
+          <button
+            key={u.nombre}
+            onClick={() => onSelect(u.nombre)}
+            className={clsx(
+              'w-full flex items-center gap-2.5 px-4 py-2.5 text-left border-b border-surface-border transition-colors',
+              selected === u.nombre
+                ? 'bg-lime-50 border-l-2 border-l-lime-500'
+                : 'hover:bg-surface-hover'
+            )}
+          >
+            <div className="w-7 h-7 rounded-full bg-lime-100 flex items-center justify-center flex-shrink-0">
+              <span className="text-lime-700 text-xs font-bold">
+                {u.nombre[0]?.toUpperCase()}
+              </span>
             </div>
-          ))}
+            <div className="flex-1 min-w-0">
+              <p className={clsx(
+                'text-xs font-medium truncate',
+                selected === u.nombre ? 'text-lime-700' : 'text-text-primary'
+              )}>
+                {u.nombre}
+              </p>
+              <p className="text-xs text-text-muted">
+                {u.total_prestamos} préstamo{u.total_prestamos !== 1 ? 's' : ''}
+              </p>
+            </div>
+            {selected === u.nombre && (
+              <ChevronRight className="w-3.5 h-3.5 text-lime-500 flex-shrink-0" />
+            )}
+          </button>
+        ))}
+      </div>
+
+      {!loading && !error && users.length > 0 && (
+        <div className="px-4 py-2 border-t border-surface-border flex-shrink-0">
+          <p className="text-xs text-text-muted text-center">
+            {filtered.length} titular{filtered.length !== 1 ? 'es' : ''}
+            {search ? ` de ${users.length}` : ''}
+          </p>
         </div>
       )}
+    </div>
+  );
+}
 
-      {/* Filtros */}
-      <div className="bg-surface-card border border-surface-border rounded-2xl p-4 mb-4 shadow-card">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+// ─── Préstamos del usuario ──────────────────────────────────────────────────────
+function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
+  if (loading) return (
+    <div className="flex items-center justify-center h-full">
+      <RefreshCw className="w-6 h-6 text-text-muted animate-spin" />
+    </div>
+  );
+  if (error) return (
+    <div className="flex flex-col items-center justify-center h-full text-center p-6">
+      <AlertCircle className="w-10 h-10 text-red-400 mb-3" />
+      <p className="text-sm text-red-500">{error}</p>
+    </div>
+  );
 
-          {/* Búsqueda */}
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted" />
-            <input
-              type="text"
-              placeholder="Nombre o ID préstamo…"
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && applyFilters()}
-              className="w-full pl-9 pr-3 py-2 text-sm bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-lime-400 text-text-primary placeholder:text-text-muted"
-            />
+  return (
+    <div className="flex flex-col h-full">
+      <div className="px-6 py-4 border-b border-surface-border flex-shrink-0">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-full bg-lime-100 flex items-center justify-center">
+            <span className="text-lime-700 text-sm font-bold">{nombre[0]?.toUpperCase()}</span>
           </div>
-
-          {/* Estado */}
-          <div className="relative">
-            <Filter className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted" />
-            <select
-              value={status}
-              onChange={e => setStatus(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 text-sm bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-lime-400 text-text-primary appearance-none"
-            >
-              <option value="">Todos los estados</option>
-              <option value="sent">Enviados</option>
-              <option value="error">Errores</option>
-            </select>
-          </div>
-
-          {/* Desde */}
           <div>
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={e => setDateFrom(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-lime-400 text-text-primary"
-            />
-          </div>
-
-          {/* Hasta */}
-          <div>
-            <input
-              type="date"
-              value={dateTo}
-              onChange={e => setDateTo(e.target.value)}
-              className="w-full px-3 py-2 text-sm bg-surface border border-surface-border rounded-xl focus:outline-none focus:border-lime-400 text-text-primary"
-            />
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between mt-3 pt-3 border-t border-surface-border">
-          <span className="text-xs text-text-muted">
-            {hasActiveFilters ? `${total} resultado(s) encontrado(s)` : `${total} registro(s) en total`}
-          </span>
-          <div className="flex gap-2">
-            {hasActiveFilters && (
-              <button onClick={clearFilters}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-text-secondary bg-surface border border-surface-border hover:bg-surface-hover rounded-xl transition-colors">
-                <X className="w-3.5 h-3.5" />
-                Limpiar
-              </button>
-            )}
-            <button onClick={applyFilters} disabled={loading}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-white bg-lime-500 hover:bg-lime-600 disabled:opacity-50 rounded-xl transition-colors font-medium">
-              {loading
-                ? <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                : <Search className="w-3.5 h-3.5" />}
-              Buscar
-            </button>
+            <h2 className="text-base font-bold text-text-primary">{nombre}</h2>
+            <p className="text-xs text-text-muted">{loans.length} préstamo{loans.length !== 1 ? 's' : ''}</p>
           </div>
         </div>
       </div>
 
-      {/* Error */}
-      {error && (
-        <div className="bg-red-50 border border-red-200 rounded-2xl p-4 mb-4 flex items-center gap-3">
-          <XCircle className="w-5 h-5 text-red-600 flex-shrink-0" />
-          <p className="text-sm text-red-600">{error}</p>
-        </div>
-      )}
-
-      {/* Tabla */}
-      <div className="bg-surface-card border border-surface-border rounded-2xl shadow-card overflow-hidden">
-        {loading && rows.length === 0 ? (
-          <div className="flex items-center justify-center py-20">
-            <RefreshCw className="w-6 h-6 text-text-muted animate-spin" />
+      <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        {loans.length === 0 && (
+          <div className="text-center py-12 text-text-muted">
+            <DollarSign className="w-10 h-10 mx-auto mb-2 opacity-30" />
+            <p className="text-sm">Sin préstamos registrados</p>
           </div>
-        ) : rows.length === 0 ? (
-          <div className="text-center py-20 text-text-muted">
-            <History className="w-12 h-12 mx-auto mb-3 opacity-30" />
-            <p className="font-medium">Sin registros</p>
-            <p className="text-sm mt-1">
-              {hasActiveFilters
-                ? 'Ningún registro coincide con los filtros aplicados'
-                : 'Aún no se han enviado notificaciones de préstamos'}
-            </p>
-            {hasActiveFilters && (
-              <button onClick={clearFilters}
-                className="mt-4 px-4 py-2 text-sm bg-surface border border-surface-border hover:bg-surface-hover rounded-xl transition-colors text-text-secondary">
-                Limpiar filtros
-              </button>
+        )}
+        {loans.map(loan => (
+          <button
+            key={loan.loan_id}
+            onClick={() => onSelect(loan.loan_id)}
+            className={clsx(
+              'w-full text-left rounded-2xl border p-4 transition-all',
+              selectedLoanId === loan.loan_id
+                ? 'bg-lime-50 border-lime-300 shadow-sm'
+                : 'bg-surface-card border-surface-border hover:bg-surface-hover hover:border-lime-200'
             )}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 mb-2">
+                  <span className="text-xs font-mono bg-surface border border-surface-border px-2 py-0.5 rounded-lg text-text-secondary">
+                    #{loan.loan_id}
+                  </span>
+                  {loan.fondo && (
+                    <span className="text-xs bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">
+                      {loan.fondo}
+                    </span>
+                  )}
+                  {loan.estatus && (
+                    <span className="text-xs bg-surface text-text-muted border border-surface-border px-2 py-0.5 rounded-full">
+                      {loan.estatus}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                  <div className="flex items-center gap-1 text-text-secondary">
+                    <DollarSign className="w-3 h-3 text-text-muted" />
+                    <span className="font-medium text-text-primary">{loan.cantidad || '—'}</span>
+                  </div>
+                  <div className="flex items-center gap-1 text-text-secondary">
+                    <CreditCard className="w-3 h-3 text-text-muted" />
+                    <span>Total: {loan.total_a_pagar || '—'}</span>
+                  </div>
+                  <div className="flex items-center gap-1 text-text-secondary">
+                    <Hash className="w-3 h-3 text-text-muted" />
+                    <span>{loan.plazo ? `${loan.plazo} pagos` : '—'}</span>
+                  </div>
+                  {loan.fecha_autorizacion && (
+                    <div className="flex items-center gap-1 text-text-secondary">
+                      <Calendar className="w-3 h-3 text-text-muted" />
+                      <span>{loan.fecha_autorizacion}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <ChevronRight className={clsx(
+                'w-4 h-4 flex-shrink-0 mt-1 transition-colors',
+                selectedLoanId === loan.loan_id ? 'text-lime-500' : 'text-text-muted'
+              )} />
+            </div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── Tabla de amortización ──────────────────────────────────────────────────────
+function AmortizationView({ loanId, onBack }) {
+  const [loan,    setLoan]    = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error,   setError]   = useState(null);
+
+  useEffect(() => {
+    setLoading(true); setError(null); setLoan(null);
+    API.get(`/loans/catalog/${encodeURIComponent(loanId)}`)
+      .then(({ data }) => setLoan(data))
+      .catch(err => setError(err.response?.data?.error || 'Error al cargar préstamo'))
+      .finally(() => setLoading(false));
+  }, [loanId]);
+
+  if (loading) return (
+    <div className="flex items-center justify-center h-full">
+      <RefreshCw className="w-6 h-6 text-text-muted animate-spin" />
+    </div>
+  );
+  if (error) return (
+    <div className="flex flex-col items-center justify-center h-full text-center p-6">
+      <AlertCircle className="w-10 h-10 text-red-400 mb-3" />
+      <p className="text-sm text-red-500">{error}</p>
+      <button onClick={onBack} className="mt-3 text-xs text-text-muted hover:text-text-primary">
+        ← Volver
+      </button>
+    </div>
+  );
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Header */}
+      <div className="px-6 py-4 border-b border-surface-border flex-shrink-0">
+        <button onClick={onBack}
+          className="flex items-center gap-1 text-xs text-text-muted hover:text-lime-600 mb-3 transition-colors">
+          <ChevronLeft className="w-3.5 h-3.5" /> Volver a préstamos
+        </button>
+        <h2 className="text-base font-bold text-text-primary mb-1">{loan.nombre}</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-mono bg-surface border border-surface-border px-2 py-0.5 rounded-lg text-text-secondary">
+            #{loan.loan_id}
+          </span>
+          {loan.fondo && (
+            <span className="text-xs bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">
+              {loan.fondo}
+            </span>
+          )}
+          {loan.estatus && (
+            <span className="text-xs bg-surface text-text-muted border border-surface-border px-2 py-0.5 rounded-full">
+              {loan.estatus}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {/* Resumen */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-0 border-b border-surface-border flex-shrink-0">
+        {[
+          { label: 'Monto',      value: loan.cantidad      || '—', icon: DollarSign },
+          { label: 'Total pagar',value: loan.total_a_pagar || '—', icon: CreditCard },
+          { label: 'Plazo',      value: loan.plazo ? `${loan.plazo} pagos` : '—', icon: Hash },
+          { label: 'WhatsApp',   value: loan.whatsapp !== 'SIN_TELEFONO' ? loan.whatsapp : '—', icon: Phone },
+        ].map(s => (
+          <div key={s.label} className="px-5 py-3 border-r border-surface-border last:border-0">
+            <div className="flex items-center gap-1.5 mb-0.5">
+              <s.icon className="w-3 h-3 text-text-muted" />
+              <p className="text-xs text-text-muted">{s.label}</p>
+            </div>
+            <p className="text-sm font-semibold text-text-primary truncate">{s.value}</p>
+          </div>
+        ))}
+      </div>
+
+      {/* Tabla amortización */}
+      <div className="flex-1 overflow-y-auto">
+        <div className="px-6 py-3 border-b border-surface-border bg-surface flex-shrink-0">
+          <p className="text-xs font-semibold text-text-secondary uppercase tracking-wide">
+            Tabla de amortización · {loan.amortizacion?.length || 0} pagos
+          </p>
+        </div>
+
+        {(!loan.amortizacion || loan.amortizacion.length === 0) ? (
+          <div className="text-center py-12 text-text-muted">
+            <Calendar className="w-10 h-10 mx-auto mb-2 opacity-30" />
+            <p className="text-sm">Sin tabla de amortización disponible</p>
           </div>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-surface-border bg-surface">
-                <th className="text-left text-text-muted font-medium px-5 py-3">Titular</th>
-                <th className="text-left text-text-muted font-medium px-5 py-3 hidden md:table-cell">ID Préstamo</th>
-                <th className="text-left text-text-muted font-medium px-5 py-3 hidden lg:table-cell">Teléfono</th>
-                <th className="text-center text-text-muted font-medium px-5 py-3">Estado</th>
-                <th className="text-right text-text-muted font-medium px-5 py-3">Fecha de envío</th>
+              <tr className="border-b border-surface-border bg-surface sticky top-0">
+                <th className="text-left text-text-muted font-medium px-6 py-2.5 text-xs">#</th>
+                <th className="text-left text-text-muted font-medium px-6 py-2.5 text-xs">Fecha de pago</th>
+                <th className="text-right text-text-muted font-medium px-6 py-2.5 text-xs">Cuota</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map(entry => (
-                <tr key={entry.id} className="border-b border-surface-border last:border-0 hover:bg-surface-hover transition-colors">
-                  <td className="px-5 py-3">
+              {loan.amortizacion.map((row, idx) => (
+                <tr key={idx} className={clsx(
+                  'border-b border-surface-border last:border-0 transition-colors',
+                  idx % 2 === 0 ? 'bg-surface-card' : 'bg-surface'
+                )}>
+                  <td className="px-6 py-2.5 text-text-muted text-xs">{idx + 1}</td>
+                  <td className="px-6 py-2.5 text-text-primary font-medium text-xs">
                     <div className="flex items-center gap-2">
-                      <div className="w-8 h-8 bg-lime-50 text-lime-700 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0">
-                        {entry.nombre?.[0]?.toUpperCase() || '?'}
-                      </div>
-                      <p className="font-medium text-text-primary">{entry.nombre}</p>
+                      <Calendar className="w-3 h-3 text-text-muted flex-shrink-0" />
+                      {row.fecha}
                     </div>
                   </td>
-                  <td className="px-5 py-3 text-text-secondary hidden md:table-cell font-mono text-xs">
-                    {entry.loan_id}
-                  </td>
-                  <td className="px-5 py-3 text-text-secondary hidden lg:table-cell">
-                    {entry.telefono}
-                  </td>
-                  <td className="px-5 py-3 text-center">
-                    {entry.status === 'sent' ? (
-                      <span className="inline-flex items-center gap-1 text-xs bg-lime-50 text-lime-700 border border-lime-200 px-2.5 py-1 rounded-full font-medium">
-                        <CheckCircle className="w-3 h-3" /> Enviado
-                      </span>
-                    ) : (
-                      <span
-                        className="inline-flex items-center gap-1 text-xs bg-red-50 text-red-600 border border-red-200 px-2.5 py-1 rounded-full font-medium cursor-help"
-                        title={entry.error_message || 'Error desconocido'}
-                      >
-                        <XCircle className="w-3 h-3" /> Error
-                      </span>
-                    )}
-                    {entry.status === 'error' && entry.error_message && (
-                      <p className="text-xs text-red-500 mt-1 max-w-[180px] truncate" title={entry.error_message}>
-                        {entry.error_message}
-                      </p>
-                    )}
-                  </td>
-                  <td className="px-5 py-3 text-right text-text-muted text-xs whitespace-nowrap">
-                    {new Date(entry.sent_at).toLocaleString('es-MX', {
-                      day: '2-digit', month: 'short', year: 'numeric',
-                      hour: '2-digit', minute: '2-digit',
-                    })}
+                  <td className="px-6 py-2.5 text-right font-semibold text-lime-700 text-xs">
+                    {row.cuota}
                   </td>
                 </tr>
               ))}
@@ -273,58 +314,122 @@ export default function HistorialPrestamos() {
           </table>
         )}
       </div>
+    </div>
+  );
+}
 
-      {/* Paginación */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between mt-4">
-          <p className="text-xs text-text-muted">
-            Página {page} de {totalPages} · {total} registro(s)
-          </p>
-          <div className="flex gap-1">
-            <button
-              onClick={() => handlePageChange(page - 1)}
-              disabled={page === 1 || loading}
-              className="p-2 rounded-xl border border-surface-border bg-surface-card hover:bg-surface-hover disabled:opacity-40 transition-colors text-text-secondary"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
+// ─── Página principal ───────────────────────────────────────────────────────────
+export default function HistorialPrestamos() {
+  const [users,        setUsers]        = useState([]);
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [usersError,   setUsersError]   = useState(null);
 
-            {Array.from({ length: Math.min(5, totalPages) }, (_, i) => {
-              let p;
-              if (totalPages <= 5) {
-                p = i + 1;
-              } else if (page <= 3) {
-                p = i + 1;
-              } else if (page >= totalPages - 2) {
-                p = totalPages - 4 + i;
-              } else {
-                p = page - 2 + i;
-              }
-              return (
-                <button key={p}
-                  onClick={() => handlePageChange(p)}
-                  disabled={loading}
-                  className={clsx(
-                    'w-9 h-9 rounded-xl text-xs font-medium border transition-colors',
-                    p === page
-                      ? 'bg-lime-50 text-lime-700 border-lime-200'
-                      : 'bg-surface-card text-text-secondary border-surface-border hover:bg-surface-hover'
-                  )}>
-                  {p}
-                </button>
-              );
-            })}
+  const [selectedUser,   setSelectedUser]   = useState(null);
+  const [loans,          setLoans]          = useState([]);
+  const [loansLoading,   setLoansLoading]   = useState(false);
+  const [loansError,     setLoansError]     = useState(null);
 
-            <button
-              onClick={() => handlePageChange(page + 1)}
-              disabled={page === totalPages || loading}
-              className="p-2 rounded-xl border border-surface-border bg-surface-card hover:bg-surface-hover disabled:opacity-40 transition-colors text-text-secondary"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
+  const [selectedLoanId, setSelectedLoanId] = useState(null);
+
+  // Cargar usuarios al montar
+  useEffect(() => {
+    setUsersLoading(true);
+    setUsersError(null);
+    API.get('/loans/catalog/users')
+      .then(({ data }) => setUsers(data))
+      .catch(err => setUsersError(err.response?.data?.error || 'Error al cargar titulares'))
+      .finally(() => setUsersLoading(false));
+  }, []);
+
+  // Cargar préstamos al seleccionar usuario
+  function handleSelectUser(nombre) {
+    setSelectedUser(nombre);
+    setSelectedLoanId(null);
+    setLoans([]);
+    setLoansLoading(true);
+    setLoansError(null);
+    API.get('/loans/catalog/by-user', { params: { nombre } })
+      .then(({ data }) => setLoans(data))
+      .catch(err => setLoansError(err.response?.data?.error || 'Error al cargar préstamos'))
+      .finally(() => setLoansLoading(false));
+  }
+
+  function handleSelectLoan(loanId) {
+    setSelectedLoanId(loanId);
+  }
+
+  function handleBackFromAmortization() {
+    setSelectedLoanId(null);
+  }
+
+  return (
+    <div className="flex h-full overflow-hidden">
+
+      {/* ── Panel izquierdo: usuarios ─────────────────────────────────────── */}
+      <aside className="w-64 flex-shrink-0 border-r border-surface-border bg-surface-card flex flex-col overflow-hidden">
+        <div className="px-4 py-3 border-b border-surface-border flex items-center gap-2">
+          <History className="w-4 h-4 text-lime-600" />
+          <h1 className="text-sm font-bold text-text-primary">Historial de Préstamos</h1>
         </div>
-      )}
+        <UserList
+          users={users}
+          loading={usersLoading}
+          error={usersError}
+          selected={selectedUser}
+          onSelect={handleSelectUser}
+        />
+      </aside>
+
+      {/* ── Área principal ────────────────────────────────────────────────── */}
+      <main className="flex-1 flex overflow-hidden">
+
+        {/* Sin usuario seleccionado */}
+        {!selectedUser && (
+          <div className="flex-1 flex flex-col items-center justify-center text-text-muted p-8 text-center">
+            <div className="w-16 h-16 bg-lime-50 border border-lime-200 rounded-2xl flex items-center justify-center mb-4">
+              <User className="w-8 h-8 text-lime-400" />
+            </div>
+            <p className="font-medium text-text-primary">Selecciona un titular</p>
+            <p className="text-sm mt-1">Elige un titular del panel izquierdo para ver sus préstamos</p>
+          </div>
+        )}
+
+        {/* Usuario seleccionado: lista de préstamos + amortización */}
+        {selectedUser && (
+          <>
+            {/* Lista de préstamos del usuario */}
+            <div className={clsx(
+              'border-r border-surface-border flex flex-col overflow-hidden',
+              selectedLoanId ? 'w-80 flex-shrink-0' : 'flex-1'
+            )}>
+              <LoanList
+                nombre={selectedUser}
+                loans={loans}
+                loading={loansLoading}
+                error={loansError}
+                onSelect={handleSelectLoan}
+                selectedLoanId={selectedLoanId}
+              />
+            </div>
+
+            {/* Amortización del préstamo seleccionado */}
+            {selectedLoanId && (
+              <div className="flex-1 flex flex-col overflow-hidden bg-surface-card">
+                <AmortizationView
+                  key={selectedLoanId}
+                  loanId={selectedLoanId}
+                  onBack={handleBackFromAmortization}
+                />
+              </div>
+            )}
+
+            {/* Placeholder cuando no hay préstamo seleccionado y hay lista */}
+            {!selectedLoanId && loans.length > 0 && !loansLoading && (
+              <div className="hidden" />
+            )}
+          </>
+        )}
+      </main>
     </div>
   );
 }

@@ -62,6 +62,11 @@ function normalizePhone(phone) {
 // ─── LEER GOOGLE SHEETS ───────────────────────────────────────────────────────
 
 async function getLoanDataFromSheets() {
+  // Devolver caché si está vigente
+  if (_loansCache && (Date.now() - _loansCacheTime) < LOANS_CACHE_TTL) {
+    return _loansCache;
+  }
+
   try {
     const sheets        = await getSheetsClient();
     const spreadsheetId = process.env.GOOGLE_SPREADSHEET_ID_LOANS;

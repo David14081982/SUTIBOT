@@ -114,6 +114,10 @@ export default function App() {
               <Route path="account-state" element={
                 <RequireScreen screenKey="account-state"><AccountState /></RequireScreen>
               } />
+
+              <Route path="historial-prestamos" element={
+                <RequireScreen screenKey="historial-prestamos"><HistorialPrestamos /></RequireScreen>
+              } />
             </Route>
 
             <Route path="*" element={<Navigate to="/" replace />} />

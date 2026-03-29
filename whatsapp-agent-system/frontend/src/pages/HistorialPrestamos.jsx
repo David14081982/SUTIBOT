@@ -450,9 +450,10 @@ const MARGIN = 1; // diferencia máxima permitida (1 peso)
 
 function runValidations(loan) {
   const alerts = [];
-  const id = loan.loan_id;
   const rows = loan.amortizacion || [];
-  const rowCount = rows.length;
+  // Usar campos pre-calculados del backend cuando están disponibles (vista lista),
+  // si no, calcular desde las filas de amortización (vista detalle).
+  const rowCount = loan.row_count ?? rows.length;
 
   // Regla 1: plazo declarado == número de filas
   const plazoNum = parseFloat(loan.plazo) || 0;

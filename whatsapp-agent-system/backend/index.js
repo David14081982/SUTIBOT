@@ -89,7 +89,7 @@ app.use('/api/auth/login', loginLimiter);
 
 // ─── MIDDLEWARES ──────────────────────────────────────────────────────────────
 app.use(cors({
-  origin: FRONTEND_URL,
+  origin: corsOrigin,
   credentials: true,
 }));
 app.use(express.json({ limit: '10mb' }));

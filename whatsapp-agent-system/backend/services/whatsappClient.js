@@ -742,22 +742,35 @@ async function sendFAQMedia(jid, filePath, mediaType, caption) {
 async function sendMessage(phone, text) {
   if (!phone) return false;
   const clean = String(phone).replace(/[^0-9]/g, '');
+  let sent = false;
   // Buscar el JID real guardado cuando el usuario escribió
   try {
     const contact = db.prepare('SELECT jid FROM contacts WHERE phone=?').get(clean);
     if (contact && contact.jid) {
-      if (await sendMessageToJid(contact.jid, text)) return true;
+      sent = await sendMessageToJid(contact.jid, text);
     }
   } catch(e) {}
   // Fallback: construir JID por formato
-  let preferredJid;
-  if      (clean.length === 13 && clean.startsWith('521')) preferredJid = `${clean}@s.whatsapp.net`;
-  else if (clean.length === 12 && clean.startsWith('52'))  preferredJid = `${clean}@s.whatsapp.net`;
-  else if (clean.length === 10)                            preferredJid = `521${clean}@s.whatsapp.net`;
-  else                                                     preferredJid = `${clean}@s.whatsapp.net`;
-  if (await sendMessageToJid(preferredJid, text)) return true;
-  console.error(`❌ Todos los formatos fallaron: ${clean}`);
-  return false;
+  if (!sent) {
+    let preferredJid;
+    if      (clean.length === 13 && clean.startsWith('521')) preferredJid = `${clean}@s.whatsapp.net`;
+    else if (clean.length === 12 && clean.startsWith('52'))  preferredJid = `${clean}@s.whatsapp.net`;
+    else if (clean.length === 10)                            preferredJid = `521${clean}@s.whatsapp.net`;
+    else                                                     preferredJid = `${clean}@s.whatsapp.net`;
+    sent = await sendMessageToJid(preferredJid, text);
+  }
+  if (!sent) {
+    console.error(`❌ Todos los formatos fallaron: ${clean}`);
+    return false;
+  }
+  // Persistir el mensaje enviado en la conversación para que aparezca en el dashboard
+  try {
+    const conv = getOrCreateConversation(clean, clean);
+    saveMessage({ conversationId: conv.id, senderType: 'bot', content: text });
+  } catch(e) {
+    console.warn('⚠️  No se pudo guardar mensaje saliente en BD:', e.message);
+  }
+  return true;
 }
 
 function getStatus() {

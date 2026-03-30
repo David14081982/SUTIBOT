@@ -545,7 +545,7 @@ export default function Conversations() {
                 <p className="text-sm">Sin mensajes aún</p>
               </div>
             ) : (
-              messages.map(m => <MsgBubble key={m.id} msg={m} />)
+              messages.map(m => <MsgBubble key={m.id} msg={m} onImageClick={setLightboxSrc} />)
             )}
             <div ref={endRef} />
           </div>

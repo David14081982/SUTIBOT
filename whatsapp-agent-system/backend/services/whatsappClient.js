@@ -69,7 +69,12 @@ async function _flushLidQueue(lidJid, phone) {
   if (!queue || queue.length === 0) return;
   _lidPendingQueue.delete(lidJid);
   const now = Date.now();
-  const valid = queue.filter(({ ts }) => (now - ts) < LID_QUEUE_TTL_MS);
+  const valid   = queue.filter(({ ts }) => (now - ts) < LID_QUEUE_TTL_MS);
+  const expired = queue.length - valid.length;
+  if (expired > 0) {
+    console.warn(`⚠️  ${expired} mensaje(s) de @lid ${lidJid} expirado(s) sin resolución de teléfono — descartado(s)`);
+  }
+  if (valid.length === 0) return;
   console.log(`▶️  Procesando ${valid.length} mensaje(s) encolado(s) de @lid ${lidJid} → ${phone}`);
   for (const { msg } of valid) {
     try { await handleIncomingMessage(msg); } catch(e) { console.error('❌ Error flush lid queue:', e.message); }

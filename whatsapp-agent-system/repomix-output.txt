@@ -64,6 +64,7 @@ backend/
   routes/
     api.js
   services/
+    accountStateService.js
     agentService.js
     aiService.js
     analyticsService.js
@@ -98,10 +99,13 @@ frontend/
     lib/
       api.js
     pages/
+      AccountState.jsx
       Agents.jsx
+      AuditoriaPrestamos.jsx
       Birthdays.jsx
       Conversations.jsx
       FAQ.jsx
+      HistorialPrestamos.jsx
       KnowledgeBase.jsx
       LoanNotifications.jsx
       Login.jsx
@@ -121,6 +125,8 @@ frontend/
   nginx.conf
   package.json
   tailwind.config.js
+scripts/
+  clean_lid_contacts.js
 .gitignore
 [frontend]
 =
@@ -6211,6 +6217,7 @@ async function initializeDatabase() {
 
   // Migraciones de columnas existentes
   try { _db.exec(`ALTER TABLE contacts ADD COLUMN jid TEXT`); } catch(e) {}
+  try { _db.exec(`ALTER TABLE contacts ADD COLUMN lid TEXT`); } catch(e) {}
   try { _db.exec(`ALTER TABLE users ADD COLUMN department_id INTEGER`); } catch(e) {}
   try { _db.exec(`ALTER TABLE conversations ADD COLUMN department_id INTEGER`); } catch(e) {}
   try { _db.exec(`ALTER TABLE faq ADD COLUMN department_id INTEGER`); } catch(e) {}
@@ -6431,6 +6438,7 @@ const { generateToken, authMiddleware, adminOnly } = require('../middleware/auth
 const upload                                       = require('../middleware/upload');
 const { invalidateFAQCache }                       = require('../services/whatsappClient');
 const { getLoanConfigText, setLoanConfigText }     = require('../services/flowService');
+const { reloadKeywords }                           = require('../services/accountStateService');
 const multer = require('multer');
 
 // Multer para íconos de plataforma
@@ -7092,6 +7100,9 @@ const {
   isPaused: isLoansPaused,
   getLoanTemplate,
   saveLoanTemplate,
+  getLoanDataFromSheets,
+  invalidateLoansCache,
+  updateLoanAmortization,
 } = require('../services/loanNotificationService');
 
 // GET /api/loans/pending — lista de préstamos pendientes de notificar
@@ -7109,6 +7120,7 @@ router.get('/loans/pending', authMiddleware, adminOnly, async (_req, res) => {
 // POST /api/loans/sync-and-send — enviar todos los pendientes
 router.post('/loans/sync-and-send', authMiddleware, adminOnly, async (_req, res) => {
   try {
+    invalidateLoansCache();
     const result = await syncAndSendLoanNotifications({ sendToAll: true });
     res.json(result);
   } catch(e) {
@@ -7123,6 +7135,7 @@ router.post('/loans/send-selected', authMiddleware, adminOnly, async (req, res) 
   if (!Array.isArray(ids) || ids.length === 0)
     return res.status(400).json({ error: 'ids debe ser un array no vacío' });
   try {
+    invalidateLoansCache();
     const result = await syncAndSendLoanNotifications({ specificIds: ids });
     res.json(result);
   } catch(e) {
@@ -7148,6 +7161,215 @@ router.post('/loans/resume', authMiddleware, adminOnly, (_req, res) => {
   } catch(e) {
     console.error('[loans/resume]', e.message || e);
     res.status(500).json({ error: e.message || 'Error al reanudar notificaciones' });
+  }
+});
+
+// ─── CATÁLOGO DE PRÉSTAMOS (Historial desde Sheets) ──────────────────────────
+
+// GET /api/loans/catalog/users — lista de usuarios únicos (col E) desde Sheets
+router.get('/loans/catalog/users', authMiddleware, adminOnly, async (_req, res) => {
+  try {
+    const loans = await getLoanDataFromSheets();
+    const userMap = new Map();
+    for (const loan of loans) {
+      if (!userMap.has(loan.nombre)) {
+        userMap.set(loan.nombre, { nombre: loan.nombre, total_prestamos: 0 });
+      }
+      userMap.get(loan.nombre).total_prestamos++;
+    }
+    const users = Array.from(userMap.values())
+      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    res.json(users);
+  } catch(e) {
+    console.error('[loans/catalog/users]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar usuarios' });
+  }
+});
+
+// GET /api/loans/catalog/by-user?nombre=X — préstamos de un usuario (sin amortización)
+router.get('/loans/catalog/by-user', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const { nombre } = req.query;
+    if (!nombre) return res.status(400).json({ error: 'nombre es requerido' });
+    const loans = await getLoanDataFromSheets();
+    const userLoans = loans
+      .filter(l => l.nombre === nombre)
+      .map(({ amortizacion, ...rest }) => rest)
+      .sort((a, b) => {
+        // Ordenar por fecha_autorizacion descendente
+        const da = a.fecha_autorizacion || '';
+        const db2 = b.fecha_autorizacion || '';
+        return db2.localeCompare(da);
+      });
+    res.json(userLoans);
+  } catch(e) {
+    console.error('[loans/catalog/by-user]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar préstamos del usuario' });
+  }
+});
+
+// PUT /api/loans/catalog/:loanId/amortization — editar tabla de amortización en Sheets
+router.put('/loans/catalog/:loanId/amortization', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const { updates = [], additions = [], lastSheetRow = null } = req.body;
+    const loanId = req.params.loanId;
+
+    // Validar updates
+    for (const u of updates) {
+      if (!u._sheet_row || typeof u._sheet_row !== 'number')
+        return res.status(400).json({ error: `update inválido: _sheet_row requerido (número)` });
+      if (!u.fecha || !u.cuota)
+        return res.status(400).json({ error: `update inválido: fecha y cuota requeridos` });
+    }
+    // Validar additions
+    for (const a of additions) {
+      if (!a.fecha || !a.cuota)
+        return res.status(400).json({ error: `addition inválida: fecha y cuota requeridos` });
+    }
+    // Validar lastSheetRow
+    if (additions.length > 0 && lastSheetRow !== null && typeof lastSheetRow !== 'number')
+      return res.status(400).json({ error: 'lastSheetRow debe ser un número' });
+
+    const result = await updateLoanAmortization(loanId, updates, additions, lastSheetRow);
+    res.json(result);
+  } catch(e) {
+    console.error('[loans/catalog/:loanId/amortization PUT]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al guardar cambios en la hoja' });
+  }
+});
+
+// GET /api/loans/catalog/:loanId — amortización completa de un préstamo
+router.get('/loans/catalog/:loanId', authMiddleware, adminOnly, async (req, res) => {
+  try {
+    const loans = await getLoanDataFromSheets();
+    const loan  = loans.find(l => String(l.loan_id) === String(req.params.loanId));
+    if (!loan) return res.status(404).json({ error: 'Préstamo no encontrado' });
+    res.json(loan);
+  } catch(e) {
+    console.error('[loans/catalog/:loanId]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar préstamo' });
+  }
+});
+
+// GET /api/loans/validate/all — todos los préstamos con inconsistencias detectadas
+router.get('/loans/validate/all', authMiddleware, adminOnly, async (_req, res) => {
+  try {
+    const loans = await getLoanDataFromSheets();
+    const MARGIN = 1;
+
+    function parseNum(str) {
+      const n = parseFloat(String(str || '').replace(/[^0-9.]/g, ''));
+      return isNaN(n) ? 0 : n;
+    }
+
+    const results = [];
+    for (const loan of loans) {
+      const alerts = [];
+      const rowCount  = loan.row_count ?? 0;
+      const plazoNum  = parseFloat(loan.plazo) || 0;
+      const totalAPagar = parseNum(loan.total_a_pagar);
+      const cantidad    = parseNum(loan.cantidad);
+      const colM        = parseNum(loan.col_m);
+      const colQ        = parseFloat(loan.col_q) || 0;
+      const sumN        = loan.sum_col_n ?? 0;
+      const sumO        = loan.sum_col_o ?? 0;
+      const sumB        = loan.sum_col_b ?? 0;
+
+      if (plazoNum > 0 && plazoNum !== rowCount)
+        alerts.push({ regla: 1, msg: `Plazo ${plazoNum} ≠ filas ${rowCount}` });
+
+      if (totalAPagar > 0 && sumO > 0 && Math.abs(sumO - totalAPagar) > MARGIN)
+        alerts.push({ regla: 2, msg: `Suma col O ${sumO.toFixed(2)} ≠ total a pagar ${totalAPagar.toFixed(2)}` });
+
+      if (colM > 0 && sumN > 0 && Math.abs(sumN - colM) > MARGIN)
+        alerts.push({ regla: 3, msg: `Suma col N ${sumN.toFixed(2)} ≠ col M ${colM.toFixed(2)}` });
+
+      if (colM > 0 && cantidad > 0 && totalAPagar > 0 && Math.abs(colM + cantidad - totalAPagar) > MARGIN)
+        alerts.push({ regla: 4, msg: `Col M ${colM.toFixed(2)} + monto ${cantidad.toFixed(2)} = ${(colM+cantidad).toFixed(2)} ≠ total ${totalAPagar.toFixed(2)}` });
+
+      if (colQ > 0 && colQ !== rowCount)
+        alerts.push({ regla: 5, msg: `Col Q ${colQ} ≠ filas ${rowCount}` });
+
+      if (sumB > 0 && totalAPagar > 0 && Math.abs(sumB - totalAPagar) > MARGIN)
+        alerts.push({ regla: 6, msg: `Suma col B ${sumB.toFixed(2)} ≠ total a pagar ${totalAPagar.toFixed(2)}` });
+
+      if (alerts.length > 0) {
+        results.push({
+          loan_id:       loan.loan_id,
+          nombre:        loan.nombre,
+          fondo:         loan.fondo,
+          estatus:       loan.estatus,
+          plazo:         loan.plazo,
+          cantidad:      loan.cantidad,
+          total_a_pagar: loan.total_a_pagar,
+          col_m:         loan.col_m,
+          col_q:         loan.col_q,
+          row_count:     loan.row_count,
+          alerts,
+        });
+      }
+    }
+
+    res.json({ total: results.length, items: results });
+  } catch(e) {
+    console.error('[loans/validate/all]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al validar préstamos' });
+  }
+});
+
+// POST /api/loans/sync — fuerza relecura de "HISTORIAL P V2" limpiando el caché
+router.post('/loans/sync', authMiddleware, adminOnly, async (_req, res) => {
+  try {
+    invalidateLoansCache();
+    const loans = await getLoanDataFromSheets();
+    res.json({
+      ok: true,
+      synced_at: new Date().toISOString(),
+      total_prestamos: loans.length,
+    });
+  } catch(e) {
+    console.error('[loans/sync]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al sincronizar con Google Sheets' });
+  }
+});
+
+// GET /api/loans/history — historial con filtros y paginación
+router.get('/loans/history', authMiddleware, adminOnly, (req, res) => {
+  try {
+    const page      = Math.max(1, parseInt(req.query.page)  || 1);
+    const limit     = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+    const offset    = (page - 1) * limit;
+    const status    = req.query.status    || null;
+    const search    = req.query.search    || null;
+    const date_from = req.query.date_from || null;
+    const date_to   = req.query.date_to   || null;
+
+    const conditions = [];
+    const params     = [];
+
+    if (status) { conditions.push('status = ?'); params.push(status); }
+    if (search) {
+      conditions.push('(nombre LIKE ? OR loan_id LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`);
+    }
+    if (date_from) { conditions.push("DATE(sent_at) >= DATE(?)"); params.push(date_from); }
+    if (date_to)   { conditions.push("DATE(sent_at) <= DATE(?)"); params.push(date_to); }
+
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+
+    const countRow = db.prepare(`SELECT COUNT(*) as t FROM loan_notification_log ${where}`).get(...params);
+    const rows     = db.prepare(`SELECT * FROM loan_notification_log ${where} ORDER BY sent_at DESC LIMIT ? OFFSET ?`).all(...params, limit, offset);
+
+    res.json({
+      data:       rows,
+      total:      countRow ? countRow.t : 0,
+      page,
+      limit,
+      totalPages: Math.ceil((countRow ? countRow.t : 0) / limit),
+    });
+  } catch(e) {
+    console.error('[loans/history]', e.message || e);
+    res.status(500).json({ error: e.message || 'Error al cargar historial' });
   }
 });
 
@@ -7194,6 +7416,61 @@ router.put('/loans/template', authMiddleware, adminOnly, (req, res) => {
   }
 });
 
+// ─── ESTADO DE CUENTA — KEYWORDS ──────────────────────────────────────────────
+
+const DEFAULT_ACCOUNT_STATE_KEYWORDS = [
+  'estado de cuenta', 'estado cuenta', 'esto de cuenta',
+  'ésto de cuenta', 'estdo de cuenta', 'como voy',
+  'cómo voy', 'cuanto debo', 'cuánto debo', 'mis pagos',
+  'ver mis pagos', 'mis abonos', 'saldo pendiente',
+  'cuotas pendientes', 'historial de pagos',
+  'estado del prestamo', 'estado del préstamo',
+  'mis adeudos', 'ver mis adeudos', 'estadito',
+  'cuanto me falta', 'cuánto me falta',
+];
+
+// GET /api/account-state/keywords
+router.get('/account-state/keywords', authMiddleware, (req, res) => {
+  try {
+    const row = db.prepare("SELECT value FROM system_config WHERE key='account_state_keywords'").get();
+    const keywords = row && row.value
+      ? JSON.parse(row.value)
+      : DEFAULT_ACCOUNT_STATE_KEYWORDS;
+    res.json({ keywords });
+  } catch(e) {
+    console.error('[account-state/keywords GET]', e.message || e);
+    res.status(500).json({ error: 'Error al cargar keywords' });
+  }
+});
+
+// PUT /api/account-state/keywords
+router.put('/account-state/keywords', authMiddleware, (req, res) => {
+  const { keywords } = req.body;
+  if (!Array.isArray(keywords))
+    return res.status(400).json({ error: 'keywords debe ser un array' });
+  if (keywords.length > 200)
+    return res.status(400).json({ error: 'Máximo 200 keywords permitidas' });
+  for (const kw of keywords) {
+    if (typeof kw !== 'string' || !kw.trim())
+      return res.status(400).json({ error: 'Cada keyword debe ser un string no vacío' });
+    if (kw.length > 100)
+      return res.status(400).json({ error: `Keyword demasiado larga (máx 100 chars): "${kw.slice(0, 30)}..."` });
+  }
+  try {
+    const exists = db.prepare("SELECT id FROM system_config WHERE key='account_state_keywords'").get();
+    if (exists) {
+      db.prepare("UPDATE system_config SET value=?, updated_at=datetime('now') WHERE key='account_state_keywords'").run(JSON.stringify(keywords));
+    } else {
+      db.prepare("INSERT INTO system_config (key, value) VALUES ('account_state_keywords', ?)").run(JSON.stringify(keywords));
+    }
+    reloadKeywords();
+    res.json({ ok: true, keywords });
+  } catch(e) {
+    console.error('[account-state/keywords PUT]', e.message || e);
+    res.status(500).json({ error: 'Error al guardar keywords' });
+  }
+});
+
 // ─── PERMISOS DE PANTALLAS ────────────────────────────────────────────────────
 const SYSTEM_SCREENS = [
   { key: 'conversations',     label: 'Conversaciones'      },
@@ -7202,6 +7479,7 @@ const SYSTEM_SCREENS = [
   { key: 'faq',               label: 'FAQ'                 },
   { key: 'prestamos',         label: '$ Préstamos'         },
   { key: 'loan-notifications',label: 'Notif. Préstamos'    },
+  { key: 'account-state',     label: 'Estado de Cuenta'   },
   { key: 'birthdays',         label: 'Cumpleaños'          },
   { key: 'whatsapp',          label: 'WhatsApp'            },
   { key: 'knowledge-base',    label: 'Base de Conocimiento'},
@@ -7271,6 +7549,236 @@ router.put('/screen-permissions/:userId', authMiddleware, adminOnly, (req, res) 
 });
 
 module.exports = router;
+</file>
+
+<file path="backend/services/accountStateService.js">
+// services/accountStateService.js
+const { db }                              = require('../models/database');
+const { getLoanDataFromSheets,
+        normalizePhone }                  = require('./loanNotificationService');
+
+// ─── Keywords por defecto ─────────────────────────────────────────────────────
+const DEFAULT_KEYWORDS = [
+  'estado de cuenta', 'estado cuenta', 'esto de cuenta',
+  'ésto de cuenta', 'estdo de cuenta', 'como voy',
+  'cómo voy', 'cuanto debo', 'cuánto debo', 'mis pagos',
+  'ver mis pagos', 'mis abonos', 'saldo pendiente',
+  'cuotas pendientes', 'historial de pagos',
+  'estado del prestamo', 'estado del préstamo',
+  'mis adeudos', 'ver mis adeudos', 'estadito',
+  'cuanto me falta', 'cuánto me falta',
+];
+
+const CONFIG_KEY = 'account_state_keywords';
+
+// ─── Keywords activas en memoria ──────────────────────────────────────────────
+let _activeKeywords = [];
+
+function loadKeywords() {
+  try {
+    const row = db.prepare('SELECT value FROM system_config WHERE key=?').get(CONFIG_KEY);
+    if (row && row.value) {
+      _activeKeywords = JSON.parse(row.value);
+    } else {
+      db.prepare('INSERT INTO system_config (key, value) VALUES (?, ?)').run(
+        CONFIG_KEY,
+        JSON.stringify(DEFAULT_KEYWORDS)
+      );
+      _activeKeywords = DEFAULT_KEYWORDS.slice();
+    }
+  } catch (e) {
+    console.warn('[accountState] No se pudieron cargar keywords, usando defaults:', e.message);
+    _activeKeywords = DEFAULT_KEYWORDS.slice();
+  }
+}
+
+// Cargar al inicializar el módulo
+loadKeywords();
+
+function reloadKeywords() {
+  loadKeywords();
+}
+
+// ─── Normalización de texto ───────────────────────────────────────────────────
+function normalizeText(text) {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+// ─── Levenshtein inline ───────────────────────────────────────────────────────
+function levenshtein(a, b) {
+  const m = a.length, n = b.length;
+  const dp = [];
+  for (let i = 0; i <= m; i++) {
+    dp[i] = [];
+    for (let j = 0; j <= n; j++) {
+      dp[i][j] = i === 0 ? j : j === 0 ? i : 0;
+    }
+  }
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      if (a[i - 1] === b[j - 1]) {
+        dp[i][j] = dp[i - 1][j - 1];
+      } else {
+        dp[i][j] = 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]);
+      }
+    }
+  }
+  return dp[m][n];
+}
+
+// ─── isAccountStateRequest ────────────────────────────────────────────────────
+function isAccountStateRequest(text) {
+  const normalized = normalizeText(text);
+
+  // Capa 1 — Keywords exactas (contains)
+  const normalizedKeywords = _activeKeywords.map(normalizeText);
+  if (normalizedKeywords.some(kw => normalized.includes(kw))) return true;
+
+  // Capa 2 — Fuzzy fallback con ventana deslizante
+  const targets = ['estado de cuenta', 'estado cuenta'];
+  const tokens  = normalized.split(/\s+/);
+  for (let i = 0; i < tokens.length; i++) {
+    for (const target of targets) {
+      const windowSize = target.split(/\s+/).length;
+      const window     = tokens.slice(i, i + windowSize).join(' ');
+      if (levenshtein(window, target) <= 2) return true;
+    }
+  }
+
+  return false;
+}
+
+// ─── getLoansByPhone ──────────────────────────────────────────────────────────
+const ESTATUS_ACTIVOS = ['AL CORRIENTE', 'SALDO ATRASADO'];
+
+async function getLoansByPhone(phone) {
+  try {
+    const loans           = await getLoanDataFromSheets();
+    const normalizedPhone = normalizePhone(phone);
+    return loans.filter(
+      loan =>
+        loan.whatsapp !== 'SIN_TELEFONO' &&
+        normalizePhone(loan.whatsapp) === normalizedPhone &&
+        ESTATUS_ACTIVOS.includes((loan.estatus || '').toUpperCase().trim())
+    );
+  } catch (e) {
+    console.error('[accountState] Error obteniendo préstamos por teléfono:', e.message);
+    return [];
+  }
+}
+
+// ─── Helpers de fecha ─────────────────────────────────────────────────────────
+function parseDate(dateStr) {
+  if (!dateStr) return null;
+  const m = dateStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) return new Date(parseInt(m[3]), parseInt(m[2]) - 1, parseInt(m[1]));
+  const d = new Date(dateStr);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function isFutureDate(dateStr) {
+  const date = parseDate(dateStr);
+  if (!date) return false;
+  const nowMx   = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Hermosillo' }));
+  const nowDate = new Date(nowMx.getFullYear(), nowMx.getMonth(), nowMx.getDate());
+  const entDate = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  return entDate > nowDate;
+}
+
+// ─── buildAccountStatement ────────────────────────────────────────────────────
+function buildAccountStatement(loans) {
+  return loans.map(loan => {
+    const { loan_id, nombre, fondo, plazo, cantidad, total_a_pagar, amortizacion } = loan;
+
+    // Monto base: mínimo de cuotas > 0
+    const positivos = amortizacion
+      .map(a => parseFloat(String(a.cuota).replace(/[^0-9.]/g, '')) || 0)
+      .filter(v => v > 0);
+    const montoBase = positivos.length > 0 ? Math.min(...positivos) : 0;
+
+    const estatusUpper  = (loan.estatus || '').toUpperCase().trim();
+    const estatusDisplay = estatusUpper === 'AL CORRIENTE'
+      ? '📗 Estatus: Al corriente'
+      : '📕 Estatus: Saldo atrasado';
+
+    const lines = [
+      '━━━━━━━━━━━━━━━━━━━━━━━',
+      `📋 *${fondo} — ID ${loan_id}*`,
+      '━━━━━━━━━━━━━━━━━━━━━━━',
+      `👤 ${nombre}`,
+      `💰 Monto autorizado: ${cantidad}`,
+      `💳 Total a pagar:    ${total_a_pagar}`,
+      `📅 Plazo:            ${plazo} pagos`,
+      estatusDisplay,
+      '',
+      '*Detalle de pagos:*',
+    ];
+
+    for (const { fecha, cuota } of amortizacion) {
+      const cuotaNum = parseFloat(String(cuota).replace(/[^0-9.]/g, '')) || 0;
+      const future   = isFutureDate(fecha);
+      let   icon     = '';
+      let   extra    = '';
+
+      if (future) {
+        icon = '⏳';
+        if (montoBase > 0 && cuotaNum > montoBase * 1.5) {
+          extra = ' ⚠️ incluye saldo pendiente';
+        }
+      } else {
+        icon = cuotaNum > 0 ? '✅' : '❌';
+      }
+
+      const cuotaDisplay = cuotaNum > 0 ? `${cuota}` : '0';
+      lines.push(`${fecha}   ${cuotaDisplay}   ${icon}${extra}`);
+    }
+
+    return lines.join('\n');
+  });
+}
+
+// ─── handleAccountState ───────────────────────────────────────────────────────
+async function handleAccountState(conv, remoteJid, phone, sendFn, saveFn, emitFn, escalateFn) {
+  let loans = [];
+  try {
+    loans = await getLoansByPhone(phone);
+  } catch (e) {
+    console.error('[accountState] Error consultando Sheets:', e.message);
+    const errMsg = 'Lo siento, hubo un error al consultar tu estado de cuenta. Por favor intenta más tarde.';
+    await sendFn(remoteJid, errMsg);
+    saveFn({ conversationId: conv.id, senderType: 'bot', content: errMsg });
+    emitFn('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: errMsg } });
+    return;
+  }
+
+  if (!loans || loans.length === 0) {
+    console.log(`[accountState] Sin registro — phone ${phone} → escalando`);
+    await escalateFn(conv.id);
+    let transferMsg = 'Para darte una mejor atención te conectamos con un asesor.';
+    try {
+      const row = db.prepare("SELECT value FROM system_config WHERE key='transfer_message'").get();
+      if (row && row.value) transferMsg = row.value;
+    } catch (_) {}
+    await sendFn(remoteJid, transferMsg);
+    saveFn({ conversationId: conv.id, senderType: 'bot', content: transferMsg });
+    emitFn('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: transferMsg } });
+    return;
+  }
+
+  const messages = buildAccountStatement(loans);
+  console.log(`[accountState] Estado enviado — ${loans.length} préstamos — conv #${conv.id}`);
+
+  for (const msg of messages) {
+    await sendFn(remoteJid, msg);
+    saveFn({ conversationId: conv.id, senderType: 'bot', content: msg });
+    emitFn('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: msg } });
+  }
+}
+
+module.exports = { isAccountStateRequest, handleAccountState, reloadKeywords };
 </file>
 
 <file path="backend/services/agentService.js">
@@ -7932,15 +8440,19 @@ function parseBirthday(dateStr) {
   return null;
 }
 
+function nowHermosillo() {
+  return new Date(new Date().toLocaleString('en-US', { timeZone: 'America/Hermosillo' }));
+}
+
 function isBirthdayToday(dateStr) {
-  const today   = new Date();
+  const today   = nowHermosillo();
   const parsed  = parseBirthday(dateStr);
   if (!parsed) return false;
   return parsed.day === today.getDate() && parsed.month === (today.getMonth() + 1);
 }
 
 function isBirthdayThisMonth(dateStr) {
-  const today  = new Date();
+  const today  = nowHermosillo();
   const parsed = parseBirthday(dateStr);
   if (!parsed) return false;
   return parsed.month === (today.getMonth() + 1);
@@ -8066,11 +8578,25 @@ async function sendBirthdayMessages(testMode = false) {
 
       // Enviar media si existe
       if (template.media_url && template.media_type) {
-        const path = require('path');
-        const fs   = require('fs');
-        const filePath = path.join('./data/uploads', path.basename(template.media_url));
+        const pathLib = require('path');
+        const fs      = require('fs');
+        const filePath = pathLib.join('/app/data/uploads', pathLib.basename(template.media_url));
         if (fs.existsSync(filePath)) {
-          await sendBirthdayMedia(`${contact.phone}@s.whatsapp.net`, filePath, template.media_type, template.media_caption);
+          // Construir JID correcto igual que sendMessage (agrega prefijo 521 a números de 10 dígitos)
+          const clean = String(contact.phone).replace(/[^0-9]/g, '');
+          let mediaJid;
+          try {
+            const c = db.prepare('SELECT jid FROM contacts WHERE phone=?').get(clean);
+            mediaJid = c?.jid || null;
+          } catch(e) {}
+          if (!mediaJid) {
+            if (clean.length === 12 && clean.startsWith('52')) mediaJid = `${clean}@s.whatsapp.net`;
+            else if (clean.length === 10)                      mediaJid = `521${clean}@s.whatsapp.net`;
+            else                                               mediaJid = `${clean}@s.whatsapp.net`;
+          }
+          await sendBirthdayMedia(mediaJid, filePath, template.media_type, template.media_caption);
+        } else {
+          console.warn(`⚠️ Archivo de media no encontrado: ${filePath}`);
         }
       }
 
@@ -8087,7 +8613,8 @@ async function sendBirthdayMessages(testMode = false) {
 
   // Actualizar métricas
   if (!testMode && sent > 0) {
-    const dateStr = today.toISOString().split('T')[0];
+    const today = nowHermosillo();
+    const dateStr = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
     db.prepare(`
       INSERT INTO daily_metrics (date, birthday_sent) VALUES (?, ?)
       ON CONFLICT DO UPDATE SET birthday_sent = birthday_sent + excluded.birthday_sent
@@ -8148,9 +8675,56 @@ function getBirthdaysThisMonth() {
 
 // ─── CRON ────────────────────────────────────────────────────────────────────
 
+function _runCatchupIfNeeded() {
+  const template = getTemplate();
+  if (!template) return;
+
+  const hour   = template.send_hour   ?? 9;
+  const minute = template.send_minute ?? 0;
+
+  const now = nowHermosillo();
+  const sendMinuteOfDay    = hour * 60 + minute;
+  const currentMinuteOfDay = now.getHours() * 60 + now.getMinutes();
+
+  if (currentMinuteOfDay < sendMinuteOfDay) return; // todavía no toca
+
+  // Verificar si todos los contactos de HOY ya recibieron su mensaje
+  const allContacts = db.prepare('SELECT * FROM birthday_contacts WHERE active=1').all();
+  const todayContacts = allContacts.filter(c => isBirthdayToday(c.birthday));
+
+  if (todayContacts.length === 0) {
+    console.log('📅 Catch-up: sin cumpleaños hoy, omitiendo');
+    return;
+  }
+
+  // Revisar individualmente cuáles ya fueron enviados hoy
+  const pendientes = todayContacts.filter(c => {
+    const ya = db.prepare(`
+      SELECT COUNT(*) as count FROM birthday_log
+      WHERE contact_id = ?
+        AND status = 'sent'
+        AND DATE(sent_at) = DATE('now', '-7 hours')
+    `).get(c.id);
+    return ya.count === 0;
+  });
+
+  if (pendientes.length > 0) {
+    console.log(`⚡ Catch-up: ${pendientes.length} contacto(s) sin mensaje hoy — sincronizando y enviando...`);
+    syncFromSheets()
+      .then(() => sendBirthdayMessages(false))
+      .catch(err => console.error('❌ Error en catch-up de cumpleaños:', err.message));
+  } else {
+    console.log(`✅ Catch-up: todos los contactos de hoy (${todayContacts.length}) ya recibieron su mensaje`);
+  }
+}
+
 function startBirthdayCron() {
   scheduleCron();
   console.log('⏰ Cron de cumpleaños activo');
+
+  // Registrar catch-up para cuando WhatsApp se conecte (no antes)
+  const wa = require('./whatsappClient');
+  wa.onConnected(_runCatchupIfNeeded);
 }
 
 function scheduleCron() {
@@ -8162,10 +8736,12 @@ function scheduleCron() {
   const minute = template?.send_minute ?? 0;
 
   currentCronJob = cron.schedule(`${minute} ${hour} * * *`, async () => {
+    console.log('🔄 Sincronizando contactos desde Sheets antes de enviar cumpleaños...');
+    await syncFromSheets();
     await sendBirthdayMessages(false);
-  }, { timezone: 'America/Mexico_City' });
+  }, { timezone: 'America/Hermosillo' });
 
-  console.log(`⏰ Cumpleaños programados para ${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')} (hora México)`);
+  console.log(`⏰ Cumpleaños programados para ${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')} (hora Hermosillo)`);
   return { hour, minute };
 }
 
@@ -8359,24 +8935,41 @@ function getOrCreateConversation(phone, name = null) {
   const contact = upsertContact(phone, name);
   if (!contact) throw new Error('No se pudo crear contacto para: ' + phone);
 
+  // Buscar conversación activa (no resuelta) para este contacto
   let conv = db.prepare(`
     SELECT c.*, ct.phone, ct.name as contact_name, d.name as department_name, d.color as department_color
     FROM conversations c
     JOIN contacts ct ON ct.id=c.contact_id
     LEFT JOIN departments d ON d.id=c.department_id
-    WHERE ct.phone=? AND c.status != 'resolved'
+    WHERE c.contact_id=? AND c.status != 'resolved'
     ORDER BY c.updated_at DESC LIMIT 1
-  `).get(phone);
+  `).get(contact.id);
 
   if (!conv) {
-    db.prepare(`INSERT INTO conversations (contact_id,status) VALUES (?,'bot')`).run(contact.id);
+    // No hay conversación activa — buscar la más reciente (incluyendo resueltas)
+    const existing = db.prepare(
+      'SELECT id FROM conversations WHERE contact_id=? ORDER BY updated_at DESC LIMIT 1'
+    ).get(contact.id);
+
+    if (existing) {
+      // Reabrir la conversación resuelta en lugar de crear un duplicado
+      db.prepare(`
+        UPDATE conversations
+        SET status='bot', assigned_to=NULL, resolved_at=NULL, updated_at=datetime('now')
+        WHERE id=?
+      `).run(existing.id);
+    } else {
+      // Primera conversación con este contacto
+      db.prepare(`INSERT INTO conversations (contact_id,status) VALUES (?,'bot')`).run(contact.id);
+    }
+
     conv = db.prepare(`
       SELECT c.*, ct.phone, ct.name as contact_name, d.name as department_name, d.color as department_color
       FROM conversations c
       JOIN contacts ct ON ct.id=c.contact_id
       LEFT JOIN departments d ON d.id=c.department_id
-      WHERE c.contact_id=? AND c.status!='resolved'
-      ORDER BY c.id DESC LIMIT 1
+      WHERE c.contact_id=?
+      ORDER BY c.updated_at DESC LIMIT 1
     `).get(contact.id);
   }
   return conv;
@@ -8460,9 +9053,7 @@ function getAllConversations(userRole = 'admin', userDepartmentId = null, seeAll
     LEFT JOIN users u ON u.id=c.assigned_to
     LEFT JOIN departments d ON d.id=c.department_id
     ${where}
-    ORDER BY
-      CASE c.status WHEN 'waiting' THEN 1 WHEN 'active' THEN 2 WHEN 'bot' THEN 3 ELSE 4 END,
-      c.updated_at DESC
+    ORDER BY c.updated_at DESC
   `).all(...params);
 }
 
@@ -9128,11 +9719,41 @@ const C = {
   PLAZO:              8,   // I
   CANTIDAD:           9,   // J
   TOTAL_A_PAGAR:      10,  // K
+  INICIO_DESCUENTO:   11,  // L
+  COL_M:              12,  // M — total intereses/comisiones del préstamo
+  COL_N:              13,  // N — valor parcial por fila (ej. interés por cuota)
+  COL_O:              14,  // O — acumulado de pagos por fila
+  COL_Q:              16,  // Q — contador declarado de pagos
   WHATSAPP:           33,  // AH
   FECHA_AUTORIZACION: 34,  // AI
+  ESTATUS:            23,  // X
 };
 
-let sheetsClient = null;
+let sheetsClient       = null;
+let _historialSheetId  = null;   // sheetId numérico de "HISTORIAL P V2"
+
+async function getHistorialSheetId() {
+  if (_historialSheetId !== null) return _historialSheetId;
+  const sheets = await getSheetsClient();
+  const res    = await sheets.spreadsheets.get({
+    spreadsheetId: process.env.GOOGLE_SPREADSHEET_ID_LOANS,
+    fields: 'sheets.properties',
+  });
+  const sheet = res.data.sheets.find(s => s.properties.title === 'HISTORIAL P V2');
+  if (!sheet) throw new Error('No se encontró la hoja "HISTORIAL P V2"');
+  _historialSheetId = sheet.properties.sheetId;
+  return _historialSheetId;
+}
+
+// ─── CACHÉ EN MEMORIA ─────────────────────────────────────────────────────────
+let _loansCache     = null;
+let _loansCacheTime = 0;
+const LOANS_CACHE_TTL = 5 * 60 * 1000; // 5 minutos
+
+function invalidateLoansCache() {
+  _loansCache     = null;
+  _loansCacheTime = 0;
+}
 
 async function getSheetsClient() {
   if (sheetsClient) return sheetsClient;
@@ -9163,6 +9784,11 @@ function normalizePhone(phone) {
 // ─── LEER GOOGLE SHEETS ───────────────────────────────────────────────────────
 
 async function getLoanDataFromSheets() {
+  // Devolver caché si está vigente
+  if (_loansCache && (Date.now() - _loansCacheTime) < LOANS_CACHE_TTL) {
+    return _loansCache;
+  }
+
   try {
     const sheets        = await getSheetsClient();
     const spreadsheetId = process.env.GOOGLE_SPREADSHEET_ID_LOANS;
@@ -9174,12 +9800,16 @@ async function getLoanDataFromSheets() {
     const rows = res.data.values || [];
 
     // Agrupar filas por ID préstamo (columna C = índice 2)
+    // groupRowNums guarda el número de fila real en la hoja (base 1, +1 por encabezado)
     const groups = {};
-    for (const row of rows) {
+    const groupRowNums = {};
+    for (let i = 0; i < rows.length; i++) {
+      const row    = rows[i];
       const loanId = String(row[C.ID_PRESTAMO] || '').trim();
       if (!loanId) continue;
-      if (!groups[loanId]) groups[loanId] = [];
+      if (!groups[loanId]) { groups[loanId] = []; groupRowNums[loanId] = []; }
       groups[loanId].push(row);
+      groupRowNums[loanId].push(i + 2); // fila real en la hoja (1-based + encabezado)
     }
 
     // Construir objetos de préstamo
@@ -9194,23 +9824,50 @@ async function getLoanDataFromSheets() {
       const rawWhatsapp       = String(first[C.WHATSAPP]           || '').trim();
       const whatsapp          = rawWhatsapp ? normalizePhone(rawWhatsapp) : 'SIN_TELEFONO';
       const fechaAutorizacion = String(first[C.FECHA_AUTORIZACION] || '').trim();
+      const inicioDescuento   = String(first[C.INICIO_DESCUENTO]   || '').trim();
 
       if (!nombre) continue;
 
+      const colM = String(first[C.COL_M] || '').trim();
+      const colQ = String(first[C.COL_Q] || '').trim();
+
+      // Totales pre-calculados para validaciones en la vista de lista (sin cargar amortización completa)
+      const rowCount = groupRows.length;
+      const sumColN  = groupRows.reduce((acc, r) => {
+        const n = parseFloat(String(r[C.COL_N] || '').replace(/[^0-9.]/g, ''));
+        return acc + (isNaN(n) ? 0 : n);
+      }, 0);
+      const sumColO  = groupRows.reduce((acc, r) => {
+        const n = parseFloat(String(r[C.COL_O] || '').replace(/[^0-9.]/g, ''));
+        return acc + (isNaN(n) ? 0 : n);
+      }, 0);
+      const sumColB  = groupRows.reduce((acc, r) => {
+        const n = parseFloat(String(r[C.CUOTA] || '').replace(/[^0-9.]/g, ''));
+        return acc + (isNaN(n) ? 0 : n);
+      }, 0);
+
+      const rowNums = groupRowNums[loanId];
       const amortizacion = groupRows
-        .map(r => ({
-          fecha: String(r[C.FECHA_PAGO] || '').trim(),
-          cuota: String(r[C.CUOTA]      || '').trim(),
+        .map((r, idx) => ({
+          fecha:      String(r[C.FECHA_PAGO] || '').trim(),
+          cuota:      String(r[C.CUOTA]      || '').trim(),
+          col_n:      String(r[C.COL_N]      || '').trim(),
+          col_o:      String(r[C.COL_O]      || '').trim(),
+          _sheet_row: rowNums[idx],
         }))
         .filter(r => r.fecha && r.cuota);
 
-      loans.push({ loan_id: loanId, nombre, fondo, plazo, cantidad, total_a_pagar: totalAPagar, whatsapp, fecha_autorizacion: fechaAutorizacion, amortizacion });
+      const estatus = String(first[C.ESTATUS] || '').trim();
+
+      loans.push({ loan_id: loanId, nombre, fondo, plazo, cantidad, total_a_pagar: totalAPagar, col_m: colM, col_q: colQ, row_count: rowCount, sum_col_n: sumColN, sum_col_o: sumColO, sum_col_b: sumColB, whatsapp, fecha_autorizacion: fechaAutorizacion, inicio_descuento: inicioDescuento, estatus, amortizacion });
     }
 
+    _loansCache     = loans;
+    _loansCacheTime = Date.now();
     return loans;
   } catch (err) {
     console.error('❌ Error leyendo HISTORIAL P V2:', err.message);
-    return [];
+    return _loansCache || []; // Si falla, devolver caché anterior si existe
   }
 }
 
@@ -9439,6 +10096,107 @@ function isPaused() {
   return cfg?.value === '1';
 }
 
+// ─── EDICIÓN DE AMORTIZACIÓN EN SHEETS ───────────────────────────────────────
+
+/**
+ * Actualiza filas existentes y/o inserta filas nuevas adyacentes al préstamo en HISTORIAL P V2.
+ * @param {string} loanId       - ID del préstamo (columna C)
+ * @param {Array}  updates      - [{_sheet_row, fecha, cuota}]  filas existentes a editar
+ * @param {Array}  additions    - [{fecha, cuota}]               filas nuevas a insertar
+ * @param {number} lastSheetRow - número de fila (1-based) de la última fila del préstamo
+ */
+async function updateLoanAmortization(loanId, updates = [], additions = [], lastSheetRow = null) {
+  const sheets        = await getSheetsClient();
+  const spreadsheetId = process.env.GOOGLE_SPREADSHEET_ID_LOANS;
+
+  // ── 1. Actualizar filas existentes (una sola llamada batchUpdate) ──────────
+  if (updates.length > 0) {
+    await sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        valueInputOption: 'USER_ENTERED',
+        data: updates.map(u => ({
+          range:  `HISTORIAL P V2!A${u._sheet_row}:B${u._sheet_row}`,
+          values: [[u.fecha, u.cuota]],
+        })),
+      },
+    });
+  }
+
+  // ── 2. Insertar filas nuevas justo debajo de la última fila del préstamo ───
+  if (additions.length > 0) {
+
+    if (lastSheetRow) {
+      // Obtener sheetId numérico de la hoja "HISTORIAL P V2"
+      const sheetId = await getHistorialSheetId();
+
+      // Leer fila fuente (la última del préstamo) para copiar cols C:AI
+      const srcRes = await sheets.spreadsheets.values.get({
+        spreadsheetId,
+        range: `HISTORIAL P V2!A${lastSheetRow}:AI${lastSheetRow}`,
+      });
+      const srcRow = (srcRes.data.values || [[]])[0] || [];
+      while (srcRow.length < 35) srcRow.push('');  // garantizar 35 columnas
+
+      // Insertar N filas en blanco después de lastSheetRow (índice 0-based = lastSheetRow)
+      await sheets.spreadsheets.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          requests: [{
+            insertDimension: {
+              range: {
+                sheetId,
+                dimension:  'ROWS',
+                startIndex: lastSheetRow,                      // 0-based: posición justo después de la última fila del préstamo
+                endIndex:   lastSheetRow + additions.length,   // N filas
+              },
+              inheritFromBefore: true,  // hereda formato de la fila anterior
+            },
+          }],
+        },
+      });
+
+      // Escribir los datos en las filas recién insertadas:
+      //   A = nueva fecha, B = nueva cuota, C:AI = copiado de la fila fuente
+      await sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          valueInputOption: 'USER_ENTERED',
+          data: additions.map((a, i) => {
+            const newRow          = [...srcRow];
+            newRow[C.FECHA_PAGO]  = a.fecha;   // col A — nueva fecha
+            newRow[C.CUOTA]       = a.cuota;   // col B — nueva cuota
+            // cols C (índice 2) hasta AI (índice 34) ya copiadas de srcRow
+            return {
+              range:  `HISTORIAL P V2!A${lastSheetRow + 1 + i}:AI${lastSheetRow + 1 + i}`,
+              values: [newRow],
+            };
+          }),
+        },
+      });
+
+    } else {
+      // Fallback: sin lastSheetRow conocido → agregar al final con solo A, B y C
+      const newRows = additions.map(a => {
+        const row          = new Array(35).fill('');
+        row[C.FECHA_PAGO]  = a.fecha;
+        row[C.CUOTA]       = a.cuota;
+        row[C.ID_PRESTAMO] = String(loanId);
+        return row;
+      });
+      await sheets.spreadsheets.values.append({
+        spreadsheetId,
+        range:            'HISTORIAL P V2!A:AI',
+        valueInputOption: 'USER_ENTERED',
+        requestBody:      { values: newRows },
+      });
+    }
+  }
+
+  invalidateLoansCache();
+  return { ok: true, updated: updates.length, added: additions.length };
+}
+
 module.exports = {
   syncAndSendLoanNotifications,
   getPendingLoans,
@@ -9449,6 +10207,10 @@ module.exports = {
   isPaused,
   getLoanTemplate,
   saveLoanTemplate,
+  normalizePhone,
+  getLoanDataFromSheets,
+  invalidateLoansCache,
+  updateLoanAmortization,
 };
 </file>
 
@@ -10300,7 +11062,7 @@ async function getBirthdaysFromSheets() {
     const spreadsheetId = process.env.GOOGLE_SPREADSHEET_ID;
 
     // Hoja: Cumpleaños con columnas: nombre | telefono | fecha | ciudad | cargo
-    const res  = await sheets.spreadsheets.values.get({ spreadsheetId, range: 'Cumpleaños!A2:E1000' });
+    const res  = await sheets.spreadsheets.values.get({ spreadsheetId, range: 'Cumpleaños!A2:E10000' });
     const rows = res.data.values || [];
 
     return rows
@@ -10315,6 +11077,9 @@ async function getBirthdaysFromSheets() {
       .filter(c => c.name && c.phone && c.birthday);
   } catch(err) {
     console.error('❌ Error obteniendo cumpleaños:', err.message);
+    console.error('❌ Stack:', err.stack);
+    console.error('❌ Código HTTP:', err?.response?.status);
+    console.error('❌ Detalle:', JSON.stringify(err?.response?.data));
     return [];
   }
 }
@@ -10343,6 +11108,7 @@ const { searchFAQWithAI, transcribeAudio, analyzePayStub, analyzeImage } = requi
 const { getOrCreateConversation, saveMessage, escalateToAgent, getConversationMessages } = require('./conversationService');
 const { handleFlow, clearState }                             = require('./flowService');
 const { db }                                                 = require('../models/database');
+const { isAccountStateRequest, handleAccountState }          = require('./accountStateService');
 
 // ─── RAG — import seguro ──────────────────────────────────────────────────────
 let _ragService = null;
@@ -10365,10 +11131,39 @@ let connectedPhone   = null;
 let ioInstance       = null;
 let reconnectTimer   = null;
 
+const _connectedCallbacks = [];
+function onConnected(cb) { _connectedCallbacks.push(cb); }
+
 const processedMsgIds = new Set();
 function markProcessed(id) {
   processedMsgIds.add(id);
   setTimeout(() => processedMsgIds.delete(id), 5 * 60 * 1000);
+}
+
+// ─── Mapa en memoria: JID @lid completo → teléfono real ──────────────────────
+const _lidPhoneMap = new Map();
+
+// ─── Cola de mensajes pendientes por LID no resuelto ─────────────────────────
+// { lidJid → [ { msg, ts } ] }  — expiran tras 10 min
+const _lidPendingQueue = new Map();
+const LID_QUEUE_TTL_MS = 10 * 60 * 1000;
+
+function _enqueueLidMessage(lidJid, msg) {
+  if (!_lidPendingQueue.has(lidJid)) _lidPendingQueue.set(lidJid, []);
+  _lidPendingQueue.get(lidJid).push({ msg, ts: Date.now() });
+  console.log(`🕐 @lid pendiente encolado: ${lidJid} (${_lidPendingQueue.get(lidJid).length} en cola)`);
+}
+
+async function _flushLidQueue(lidJid, phone) {
+  const queue = _lidPendingQueue.get(lidJid);
+  if (!queue || queue.length === 0) return;
+  _lidPendingQueue.delete(lidJid);
+  const now = Date.now();
+  const valid = queue.filter(({ ts }) => (now - ts) < LID_QUEUE_TTL_MS);
+  console.log(`▶️  Procesando ${valid.length} mensaje(s) encolado(s) de @lid ${lidJid} → ${phone}`);
+  for (const { msg } of valid) {
+    try { await handleIncomingMessage(msg); } catch(e) { console.error('❌ Error flush lid queue:', e.message); }
+  }
 }
 
 function setIO(io) {
@@ -10468,6 +11263,34 @@ function isClosingMessage(text) {
   });
 }
 
+// ─── Keywords: saludos ───────────────────────────────────────────────────────
+const GREETING_PATTERNS = [
+  /^(hola|holi|holis|ola|hi|hey|hello)\b/,
+  /^buenas?\s*(días?|dias?|tardes?|noches?|noche)?\b/,
+  /^(muy\s+)?buenas\b/,
+  /^buen\s*(día|dia)\b/,
+  /^(saludos|saludo)\b/,
+  /^(buenos\s+días?|buenos\s+dias?)\b/,
+  /^(buenas\s+tardes?)\b/,
+  /^(buenas\s+noches?)\b/,
+];
+function isGreeting(text) {
+  // Solo mensajes cortos (≤ 50 chars) que sean básicamente un saludo
+  const t = text.toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')  // quitar tildes
+    .replace(/[!¡?¿.,😊👋🙋]+/g, '')                   // quitar puntuación/emojis comunes
+    .trim();
+  if (t.length > 50) return false;
+  return GREETING_PATTERNS.some(re => re.test(t));
+}
+function getGreetingReply(text) {
+  const t = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (/tardes?/.test(t))  return `¡Buenas tardes! ¿En qué puedo ayudarte? 😊`;
+  if (/noches?/.test(t))  return `¡Buenas noches! ¿En qué puedo ayudarte? 😊`;
+  if (/d[ií]as?/.test(t)) return `¡Buenos días! ¿En qué puedo ayudarte? 😊`;
+  return `¡Hola! ¿En qué puedo ayudarte? 😊`;
+}
+
 // ─── Keywords: doble descuento ───────────────────────────────────────────────
 const DOUBLE_DISCOUNT_KEYWORDS = [
   'doble descuento','doble cobro','me descontaron dos veces',
@@ -10543,6 +11366,36 @@ async function connectWhatsApp() {
 
     sock.ev.on('creds.update', saveCreds);
 
+    // ── Mapear @lid → teléfono real ─────────────────────────────────────────
+    // Baileys emite este evento al sincronizar contactos (conexión inicial y
+    // cuando llegan nuevos contactos). Cada objeto puede tener:
+    //   c.id  = "5216xxxxxxxxx@s.whatsapp.net"  (teléfono real)
+    //   c.lid = "xxxxxxxxxxx@lid"                (ID interno de WhatsApp)
+    const _mapLidContact = (c) => {
+      if (
+        c.id  && c.id.endsWith('@s.whatsapp.net') &&
+        c.lid && c.lid.endsWith('@lid')
+      ) {
+        const realPhone = c.id.replace('@s.whatsapp.net', '').replace(/[^0-9]/g, '');
+        if (!realPhone) return;
+        _lidPhoneMap.set(c.lid, realPhone);
+        // Persistir en BD para sobrevivir reinicios
+        try {
+          db.prepare("UPDATE contacts SET lid=? WHERE phone=?").run(c.lid, realPhone);
+        } catch(e) { /* columna puede no existir aún en BD vieja */ }
+        // Procesar mensajes que llegaron antes de resolver el LID
+        if (_lidPendingQueue.has(c.lid)) _flushLidQueue(c.lid, realPhone);
+      }
+    };
+
+    sock.ev.on('contacts.upsert', (contacts) => {
+      for (const c of contacts) _mapLidContact(c);
+    });
+
+    sock.ev.on('contacts.update', (contacts) => {
+      for (const c of contacts) _mapLidContact(c);
+    });
+
     sock.ev.on('connection.update', async (update) => {
       const { connection, lastDisconnect, qr } = update;
 
@@ -10561,6 +11414,7 @@ async function connectWhatsApp() {
         currentQR = null; connectionStatus = 'connected';
         emit('whatsapp:connected', { status: 'connected', phone: connectedPhone });
         console.log(`✅ WhatsApp conectado${connectedPhone ? ` (${connectedPhone})` : ''}`);
+        _connectedCallbacks.forEach(fn => { try { fn(); } catch(e) {} });
       }
 
       if (connection === 'close') {
@@ -10608,8 +11462,33 @@ async function handleIncomingMessage(msg) {
   const remoteJid = msg.key.remoteJid || '';
   if (remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') return;
 
-  const phone    = remoteJid.replace('@s.whatsapp.net','').replace('@lid','').replace(/[^0-9]/g,'');
+  const rawPhone = remoteJid.replace('@s.whatsapp.net','').replace('@lid','').replace(/[^0-9]/g,'');
+  let phone = rawPhone;
   if (!phone) return;
+
+  if (remoteJid.endsWith('@lid')) {
+    // 1. Consultar primero el mapa en memoria (contacts.upsert lo llena)
+    const mapped = _lidPhoneMap.get(remoteJid);
+    if (mapped) {
+      phone = mapped;
+    } else {
+      // 2. Fallback: buscar en BD por jid
+      const existing = db.prepare('SELECT phone FROM contacts WHERE jid=?').get(remoteJid);
+      if (existing?.phone) {
+        phone = existing.phone;
+      } else {
+        // 3. LID no resuelto → encolar y esperar que contacts.upsert/update lo resuelva
+        _enqueueLidMessage(remoteJid, msg);
+        return;
+      }
+    }
+  }
+
+  // Validación E.164: un número real no supera 15 dígitos (ITU-T)
+  if (phone.replace(/[^0-9]/g, '').length > 15) {
+    console.warn(`⚠️  Número inválido (probable LID numérico): "${phone}" — descartado`);
+    return;
+  }
   const pushName = msg.pushName || phone;
   // Guardar JID original para poder responder correctamente
   const originalJid = remoteJid;
@@ -10684,6 +11563,21 @@ async function handleIncomingMessage(msg) {
     return;
   }
 
+  // ── Estado de cuenta ──────────────────────────────────────────────────────
+  if (isAccountStateRequest(text)) {
+    await handleAccountState(
+      conv,
+      remoteJid,
+      phone,
+      (jid, msg)  => sendMessageToJid(jid, msg),
+      (data)      => saveMessage(data),
+      (evt, data) => emit(evt, data),
+      (convId)    => escalateToAgent(convId)
+    );
+    return;
+  }
+  // ─────────────────────────────────────────────────────────────────────────
+
   // ── Flujo de préstamos multi-turno ────────────────────────────────────────
   const flowResult = await handleFlow(conv, text);
   if (flowResult.handled) {
@@ -10691,6 +11585,16 @@ async function handleIncomingMessage(msg) {
     saveMessage({ conversationId: conv.id, senderType: 'bot', content: flowResult.reply });
     emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: flowResult.reply } });
     console.log(`🔀 Flujo préstamos activo #${conv.id}`);
+    return;
+  }
+
+  // ── Saludo ────────────────────────────────────────────────────────────────
+  if (isGreeting(text)) {
+    const reply = getGreetingReply(text);
+    await sendMessageToJid(remoteJid, reply);
+    saveMessage({ conversationId: conv.id, senderType: 'bot', content: reply });
+    emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: reply } });
+    console.log(`👋 Saludo detectado — conv #${conv.id}`);
     return;
   }
 
@@ -10928,22 +11832,35 @@ async function sendFAQMedia(jid, filePath, mediaType, caption) {
 async function sendMessage(phone, text) {
   if (!phone) return false;
   const clean = String(phone).replace(/[^0-9]/g, '');
+  let sent = false;
   // Buscar el JID real guardado cuando el usuario escribió
   try {
     const contact = db.prepare('SELECT jid FROM contacts WHERE phone=?').get(clean);
     if (contact && contact.jid) {
-      if (await sendMessageToJid(contact.jid, text)) return true;
+      sent = await sendMessageToJid(contact.jid, text);
     }
   } catch(e) {}
   // Fallback: construir JID por formato
-  let preferredJid;
-  if      (clean.length === 13 && clean.startsWith('521')) preferredJid = `${clean}@s.whatsapp.net`;
-  else if (clean.length === 12 && clean.startsWith('52'))  preferredJid = `${clean}@s.whatsapp.net`;
-  else if (clean.length === 10)                            preferredJid = `521${clean}@s.whatsapp.net`;
-  else                                                     preferredJid = `${clean}@s.whatsapp.net`;
-  if (await sendMessageToJid(preferredJid, text)) return true;
-  console.error(`❌ Todos los formatos fallaron: ${clean}`);
-  return false;
+  if (!sent) {
+    let preferredJid;
+    if      (clean.length === 13 && clean.startsWith('521')) preferredJid = `${clean}@s.whatsapp.net`;
+    else if (clean.length === 12 && clean.startsWith('52'))  preferredJid = `${clean}@s.whatsapp.net`;
+    else if (clean.length === 10)                            preferredJid = `521${clean}@s.whatsapp.net`;
+    else                                                     preferredJid = `${clean}@s.whatsapp.net`;
+    sent = await sendMessageToJid(preferredJid, text);
+  }
+  if (!sent) {
+    console.error(`❌ Todos los formatos fallaron: ${clean}`);
+    return false;
+  }
+  // Persistir el mensaje enviado en la conversación para que aparezca en el dashboard
+  try {
+    const conv = getOrCreateConversation(clean, clean);
+    saveMessage({ conversationId: conv.id, senderType: 'bot', content: text });
+  } catch(e) {
+    console.warn('⚠️  No se pudo guardar mensaje saliente en BD:', e.message);
+  }
+  return true;
 }
 
 function getStatus() {
@@ -10951,7 +11868,7 @@ function getStatus() {
 }
 
 module.exports = {
-  connectWhatsApp, sendMessage, getStatus,
+  connectWhatsApp, sendMessage, getStatus, onConnected,
   disconnect, setIO, _getSock, invalidateFAQCache,
 };
 </file>
@@ -11073,7 +11990,7 @@ FROM node:20-alpine
 WORKDIR /app
 
 # Dependencias del sistema para better-sqlite3 y Baileys
-RUN apk add --no-cache python3 make g++ chromium
+RUN apk add --no-cache python3 make g++ chromium tzdata
 
 COPY package*.json ./
 RUN npm install --production
@@ -11330,7 +12247,7 @@ import {
   MessageSquare, BarChart2, Users, BookOpen, Cpu,
   LogOut, Wifi, WifiOff, QrCode, Bell, Gift,
   Bot, ChevronLeft, ChevronRight, Settings, DollarSign,
-  Database, BellRing,
+  Database, BellRing, ReceiptText, History, ShieldAlert,
 } from 'lucide-react';
 import clsx from 'clsx';
 
@@ -11345,8 +12262,11 @@ const NAV = [
   { to: '/agents',              icon: Users,      label: 'Agentes',              screenKey: 'agents'             },
   { to: '/faq',                 icon: BookOpen,   label: 'FAQ',                  screenKey: 'faq'                },
   { to: '/prestamos',           icon: DollarSign, label: 'Préstamos',            screenKey: 'prestamos'          },
-  { to: '/loan-notifications',  icon: BellRing,   label: 'Notif. Préstamos',     screenKey: 'loan-notifications' },
-  { to: '/birthdays',           icon: Gift,       label: 'Cumpleaños',           screenKey: 'birthdays'          },
+  { to: '/loan-notifications',  icon: BellRing,     label: 'Notif. Préstamos',     screenKey: 'loan-notifications' },
+  { to: '/historial-prestamos', icon: History,      label: 'Historial de Préstamos', screenKey: 'historial-prestamos' },
+  { to: '/auditoria-prestamos', icon: ShieldAlert,  label: 'Auditoría Préstamos',    screenKey: 'historial-prestamos' },
+  { to: '/account-state',       icon: ReceiptText,  label: 'Estado de Cuenta',     screenKey: 'account-state'      },
+  { to: '/birthdays',           icon: Gift,         label: 'Cumpleaños',           screenKey: 'birthdays'          },
   { to: '/whatsapp',            icon: QrCode,     label: 'WhatsApp',             screenKey: 'whatsapp'           },
   { to: '/knowledge-base',      icon: Database,   label: 'Base de Conocimiento', screenKey: 'knowledge-base'     },
   { to: '/prompt-ia',           icon: Cpu,        label: 'Prompt IA',            screenKey: 'prompt-ia'          },
@@ -11590,6 +12510,181 @@ API.interceptors.response.use(
 );
 
 export default API;
+
+export const getAccountStateKeywords    = ()          => API.get('/account-state/keywords');
+export const updateAccountStateKeywords = (keywords)  => API.put('/account-state/keywords', { keywords });
+</file>
+
+<file path="frontend/src/pages/AccountState.jsx">
+// src/pages/AccountState.jsx
+import React, { useState, useEffect } from 'react';
+import { X, Plus, RefreshCw } from 'lucide-react';
+import clsx from 'clsx';
+import { getAccountStateKeywords, updateAccountStateKeywords } from '../lib/api';
+
+export default function AccountState() {
+  const [keywords, setKeywords]   = useState([]);
+  const [loading,  setLoading]    = useState(true);
+  const [saving,   setSaving]     = useState(false);
+  const [input,    setInput]      = useState('');
+  const [status,   setStatus]     = useState(null); // { ok, msg }
+
+  async function loadKeywords() {
+    setLoading(true);
+    setStatus(null);
+    try {
+      const { data } = await getAccountStateKeywords();
+      setKeywords(data.keywords || []);
+    } catch(err) {
+      setStatus({ ok: false, msg: err.response?.data?.error || 'Error al cargar keywords' });
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { loadKeywords(); }, []);
+
+  async function saveKeywords(updated) {
+    setSaving(true);
+    setStatus(null);
+    try {
+      const { data } = await updateAccountStateKeywords(updated);
+      setKeywords(data.keywords);
+      setStatus({ ok: true, msg: 'Cambios guardados.' });
+    } catch(err) {
+      setStatus({ ok: false, msg: err.response?.data?.error || 'Error al guardar' });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function handleAdd() {
+    const trimmed = input.trim();
+    if (!trimmed) return;
+    if (trimmed.length > 100) {
+      setStatus({ ok: false, msg: 'La keyword no puede superar 100 caracteres.' });
+      return;
+    }
+    if (keywords.some(k => k.toLowerCase() === trimmed.toLowerCase())) {
+      setStatus({ ok: false, msg: 'Esa keyword ya está en la lista.' });
+      return;
+    }
+    const updated = [...keywords, trimmed];
+    setInput('');
+    saveKeywords(updated);
+  }
+
+  function handleRemove(kw) {
+    const updated = keywords.filter(k => k !== kw);
+    saveKeywords(updated);
+  }
+
+  function handleKeyDown(e) {
+    if (e.key === 'Enter') { e.preventDefault(); handleAdd(); }
+  }
+
+  return (
+    <div className="p-6 max-w-3xl mx-auto">
+
+      {/* Header */}
+      <div className="mb-6">
+        <h1 className="text-xl font-bold text-text-primary">Estado de Cuenta</h1>
+        <p className="text-text-muted text-sm mt-1">
+          Palabras y frases que activan la consulta automática de estado de
+          cuenta cuando un usuario las escribe o dicta en WhatsApp.
+        </p>
+      </div>
+
+      {/* Status feedback */}
+      {status && (
+        <div className={clsx(
+          'mb-4 flex items-center gap-2 px-4 py-3 rounded-xl text-sm border',
+          status.ok
+            ? 'bg-lime-50 text-lime-700 border-lime-200'
+            : 'bg-red-50 text-red-600 border-red-200'
+        )}>
+          {status.msg}
+        </div>
+      )}
+
+      {/* Keywords activas */}
+      <div className="bg-surface-card border border-surface-border rounded-2xl p-5 mb-4">
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="text-sm font-semibold text-text-primary">Keywords activas</h2>
+          <button
+            onClick={loadKeywords}
+            disabled={loading}
+            className="flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg bg-surface-hover border border-surface-border text-text-secondary hover:text-text-primary transition-colors"
+          >
+            <RefreshCw className={clsx('w-3 h-3', loading && 'animate-spin')} />
+            Recargar
+          </button>
+        </div>
+
+        {loading ? (
+          <div className="flex justify-center py-6">
+            <div className="w-6 h-6 border-2 border-lime-200 border-t-lime-500 rounded-full animate-spin" />
+          </div>
+        ) : keywords.length === 0 ? (
+          <p className="text-text-muted text-sm text-center py-4">
+            No hay palabras clave configuradas
+          </p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {keywords.map(kw => (
+              <span
+                key={kw}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs bg-lime-50 text-lime-800 border border-lime-200"
+              >
+                {kw}
+                <button
+                  onClick={() => handleRemove(kw)}
+                  disabled={saving}
+                  className="ml-0.5 text-lime-500 hover:text-red-500 transition-colors disabled:opacity-40"
+                  aria-label={`Eliminar "${kw}"`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Agregar keyword */}
+      <div className="bg-surface-card border border-surface-border rounded-2xl p-5 mb-4">
+        <h2 className="text-sm font-semibold text-text-primary mb-3">Agregar keyword</h2>
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder='Ej: "cuánto debo" o "mis cuotas"'
+            maxLength={100}
+            className="flex-1 px-3 py-2 text-sm bg-surface border border-surface-border rounded-xl text-text-primary placeholder-text-muted focus:outline-none focus:ring-2 focus:ring-lime-400"
+          />
+          <button
+            onClick={handleAdd}
+            disabled={saving || !input.trim()}
+            className="flex items-center gap-1.5 px-4 py-2 bg-lime-500 hover:bg-lime-600 disabled:opacity-50 text-white text-sm font-medium rounded-xl transition-colors"
+          >
+            {saving
+              ? <div className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+              : <Plus className="w-4 h-4" />
+            }
+            Agregar
+          </button>
+        </div>
+      </div>
+
+      {/* Footer informativo */}
+      <p className="text-text-muted text-xs text-center">
+        El bot detecta estas frases con tolerancia a errores de escritura y voz.
+      </p>
+    </div>
+  );
+}
 </file>
 
 <file path="frontend/src/pages/Agents.jsx">
@@ -11979,6 +13074,482 @@ export default function Agents() {
             </button>
           </div>
         </Modal>
+      )}
+    </div>
+  );
+}
+</file>
+
+<file path="frontend/src/pages/AuditoriaPrestamos.jsx">
+// src/pages/AuditoriaPrestamos.jsx
+import React, { useState, useEffect, useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import API from '../lib/api';
+import {
+  ShieldAlert, RefreshCw, AlertCircle, CheckCircle,
+  Search, X, Download, ExternalLink, ChevronLeft, ChevronRight,
+  CloudDownload,
+} from 'lucide-react';
+import clsx from 'clsx';
+
+const REGLAS = [
+  { id: 1, label: 'Plazo ≠ filas',        desc: 'El plazo declarado no coincide con el número de filas registradas' },
+  { id: 2, label: 'Suma O ≠ total pagar', desc: 'La suma acumulada de col O difiere del total a pagar' },
+  { id: 3, label: 'Suma N ≠ col M',       desc: 'La suma acumulada de col N difiere del total en col M' },
+  { id: 4, label: 'M + monto ≠ total',    desc: 'Col M + monto del préstamo no coincide con el total a pagar' },
+  { id: 5, label: 'Col Q ≠ filas',        desc: 'El contador en col Q no coincide con el número de filas' },
+  { id: 6, label: 'Suma B ≠ total pagar', desc: 'La suma acumulada de col B (cuota) difiere del total a pagar' },
+];
+
+const PAGE_SIZE = 50;
+
+function formatCurrency(str) {
+  const n = parseFloat(String(str || '').replace(/[^0-9.]/g, ''));
+  if (!n || isNaN(n)) return '—';
+  return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 }).format(n);
+}
+
+function exportCSV(items) {
+  const headers = ['ID Préstamo', 'Nombre', 'Fondo', 'Estatus', 'Plazo', 'Monto', 'Total a Pagar', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'Detalle'];
+  const rows = items.map(item => {
+    const failSet = new Set(item.alerts.map(a => a.regla));
+    return [
+      item.loan_id,
+      item.nombre,
+      item.fondo   || '',
+      item.estatus || '',
+      item.plazo   || '',
+      item.cantidad      || '',
+      item.total_a_pagar || '',
+      failSet.has(1) ? 'FALLA' : 'OK',
+      failSet.has(2) ? 'FALLA' : 'OK',
+      failSet.has(3) ? 'FALLA' : 'OK',
+      failSet.has(4) ? 'FALLA' : 'OK',
+      failSet.has(5) ? 'FALLA' : 'OK',
+      failSet.has(6) ? 'FALLA' : 'OK',
+      item.alerts.map(a => a.msg).join(' | '),
+    ];
+  });
+  const csv = [headers, ...rows]
+    .map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+  const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+  const url  = URL.createObjectURL(blob);
+  const a    = document.createElement('a');
+  a.href = url; a.download = `auditoria-prestamos-${new Date().toISOString().slice(0,10)}.csv`;
+  a.click(); URL.revokeObjectURL(url);
+}
+
+export default function AuditoriaPrestamos() {
+  const navigate = useNavigate();
+  const [data,    setData]    = useState(null);   // { total, items }
+  const [loading, setLoading] = useState(true);
+  const [error,   setError]   = useState(null);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState(null);  // { ok, text }
+
+  const [search,       setSearch]       = useState('');
+  const [filterReglas, setFilterReglas] = useState([]); // [] = todas
+  const [filterFondo,  setFilterFondo]  = useState('');
+  const [page,         setPage]         = useState(1);
+  const [sortCol,      setSortCol]      = useState('');
+  const [sortDir,      setSortDir]      = useState('asc');
+
+  function load() {
+    setLoading(true); setError(null);
+    API.get('/loans/validate/all')
+      .then(({ data: d }) => { setData(d); setPage(1); })
+      .catch(err => setError(err.response?.data?.error || 'Error al cargar auditoría'))
+      .finally(() => setLoading(false));
+  }
+
+  function syncSheets() {
+    setSyncing(true); setSyncMsg(null);
+    API.post('/loans/sync')
+      .then(({ data: d }) => {
+        setSyncMsg({ ok: true, text: `Sincronizado · ${d.total_prestamos} préstamos cargados` });
+        load();
+      })
+      .catch(err => setSyncMsg({ ok: false, text: err.response?.data?.error || 'Error al sincronizar' }))
+      .finally(() => {
+        setSyncing(false);
+        setTimeout(() => setSyncMsg(null), 4000);
+      });
+  }
+
+  useEffect(() => { load(); }, []);
+
+  function toggleRegla(r) {
+    setPage(1);
+    setFilterReglas(prev =>
+      prev.includes(r) ? prev.filter(x => x !== r) : [...prev, r]
+    );
+  }
+
+  function toggleSort(col) {
+    if (sortCol !== col) { setSortCol(col); setSortDir('asc'); }
+    else if (sortDir === 'asc') setSortDir('desc');
+    else { setSortCol(''); setSortDir('asc'); }
+    setPage(1);
+  }
+
+  // ── Filtrado + ordenamiento ─────────────────────────────────────────────────
+  const items = data?.items || [];
+
+  const fondoOptions = useMemo(
+    () => [...new Set(items.map(i => i.fondo).filter(Boolean))].sort(),
+    [items]
+  );
+
+  const filtered = useMemo(() => {
+    let result = items;
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      result = result.filter(i =>
+        String(i.loan_id).toLowerCase().includes(q) ||
+        i.nombre.toLowerCase().includes(q)
+      );
+    }
+    if (filterReglas.length > 0)
+      result = result.filter(i => filterReglas.every(r => i.alerts.some(a => a.regla === r)));
+    if (filterFondo)
+      result = result.filter(i => i.fondo === filterFondo);
+    if (sortCol) {
+      result = [...result].sort((a, b) => {
+        const va = String(a[sortCol] || '');
+        const vb = String(b[sortCol] || '');
+        const cmp = va.localeCompare(vb, 'es', { numeric: true });
+        return sortDir === 'asc' ? cmp : -cmp;
+      });
+    }
+    return result;
+  }, [items, search, filterReglas, filterFondo, sortCol, sortDir]);
+
+  // ── KPIs por regla ──────────────────────────────────────────────────────────
+  const kpiCounts = REGLAS.map(r => ({
+    ...r,
+    count: items.filter(i => i.alerts.some(a => a.regla === r.id)).length,
+  }));
+
+  // ── Paginación ──────────────────────────────────────────────────────────────
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const pageItems  = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  function SortIndicator({ col }) {
+    if (sortCol !== col) return <span className="text-text-muted opacity-40 text-xs">↕</span>;
+    return <span className="text-lime-600 text-xs">{sortDir === 'asc' ? '↑' : '↓'}</span>;
+  }
+
+  // ── Encabezado de columna ordenable ────────────────────────────────────────
+  function Th({ col, children, className = '' }) {
+    return (
+      <th
+        onClick={() => toggleSort(col)}
+        className={clsx(
+          'px-3 py-2.5 text-left text-xs font-semibold text-text-secondary cursor-pointer select-none hover:text-text-primary transition-colors whitespace-nowrap',
+          className
+        )}
+      >
+        {children} <SortIndicator col={col} />
+      </th>
+    );
+  }
+
+  if (loading) return (
+    <div className="flex items-center justify-center h-full">
+      <RefreshCw className="w-6 h-6 text-text-muted animate-spin" />
+    </div>
+  );
+
+  if (error) return (
+    <div className="flex flex-col items-center justify-center h-full text-center p-8">
+      <AlertCircle className="w-10 h-10 text-red-400 mb-3" />
+      <p className="text-sm text-red-500 mb-4">{error}</p>
+      <button onClick={load} className="text-xs text-lime-600 hover:underline">Reintentar</button>
+    </div>
+  );
+
+  return (
+    <div className="flex flex-col h-full overflow-hidden">
+
+      {/* ── Header ─────────────────────────────────────────────────────────── */}
+      <div className="px-6 py-4 border-b border-surface-border bg-surface-card flex-shrink-0 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 bg-amber-100 rounded-xl flex items-center justify-center">
+            <ShieldAlert className="w-4 h-4 text-amber-600" />
+          </div>
+          <div>
+            <h1 className="text-sm font-bold text-text-primary">Auditoría de Préstamos</h1>
+            <p className="text-xs text-text-muted">
+              {data?.total ?? 0} préstamo{data?.total !== 1 ? 's' : ''} con inconsistencias detectadas
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          {syncMsg && (
+            <span className={clsx(
+              'text-xs px-2.5 py-1 rounded-lg font-medium',
+              syncMsg.ok ? 'bg-lime-50 text-lime-700 border border-lime-200' : 'bg-red-50 text-red-600 border border-red-200'
+            )}>
+              {syncMsg.text}
+            </span>
+          )}
+          {filtered.length > 0 && (
+            <button
+              onClick={() => exportCSV(filtered)}
+              className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl border border-surface-border bg-surface-card hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Exportar CSV
+            </button>
+          )}
+          <button
+            onClick={syncSheets}
+            disabled={syncing || loading}
+            title="Fuerza relecura desde Google Sheets (HISTORIAL P V2) ignorando el caché"
+            className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 hover:text-blue-900 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <CloudDownload className={clsx('w-3.5 h-3.5', syncing && 'animate-pulse')} />
+            {syncing ? 'Sincronizando…' : 'Sincronizar Sheets'}
+          </button>
+          <button
+            onClick={load}
+            disabled={loading || syncing}
+            className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-xl border border-surface-border bg-surface-card hover:bg-surface-hover text-text-secondary hover:text-text-primary transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={clsx('w-3.5 h-3.5', loading && 'animate-spin')} />
+            Actualizar
+          </button>
+        </div>
+      </div>
+
+      {/* Sin inconsistencias */}
+      {items.length === 0 && (
+        <div className="flex flex-col items-center justify-center flex-1 text-center p-8">
+          <CheckCircle className="w-12 h-12 text-lime-400 mb-3" />
+          <p className="text-sm font-semibold text-text-primary">Sin inconsistencias detectadas</p>
+          <p className="text-xs text-text-muted mt-1">Todos los préstamos pasaron las 6 validaciones</p>
+        </div>
+      )}
+
+      {items.length > 0 && (
+        <>
+          {/* ── KPIs por regla ─────────────────────────────────────────────── */}
+          <div className="flex-shrink-0 px-6 pt-4 pb-3 grid grid-cols-6 gap-3 border-b border-surface-border bg-white">
+            {kpiCounts.map(k => (
+              <button
+                key={k.id}
+                onClick={() => toggleRegla(k.id)}
+                title={k.desc}
+                className={clsx(
+                  'rounded-xl px-3 py-2.5 border text-left transition-all',
+                  filterReglas.includes(k.id)
+                    ? 'bg-red-50 border-red-300 shadow-sm'
+                    : 'bg-surface border-surface-border hover:border-amber-300 hover:bg-amber-50'
+                )}
+              >
+                <p className="text-xs text-text-muted mb-0.5 truncate">{k.label}</p>
+                <p className={clsx(
+                  'text-lg font-bold leading-tight',
+                  filterReglas.includes(k.id) ? 'text-red-600' : k.count > 0 ? 'text-amber-600' : 'text-text-primary'
+                )}>
+                  {k.count}
+                </p>
+                <p className="text-xs text-text-muted mt-0.5">préstamo{k.count !== 1 ? 's' : ''}</p>
+              </button>
+            ))}
+          </div>
+
+          {/* ── Barra de filtros ───────────────────────────────────────────── */}
+          <div className="flex-shrink-0 px-6 py-3 border-b border-surface-border bg-surface flex items-center gap-3 flex-wrap">
+
+            {/* Búsqueda */}
+            <div className="relative flex-1 min-w-[180px] max-w-xs">
+              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-text-muted" />
+              <input
+                type="text"
+                placeholder="Buscar por ID o nombre…"
+                value={search}
+                onChange={e => { setSearch(e.target.value); setPage(1); }}
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-surface-card border border-surface-border rounded-lg focus:outline-none focus:border-lime-400 text-text-primary placeholder:text-text-muted"
+              />
+              {search && (
+                <button onClick={() => { setSearch(''); setPage(1); }} className="absolute right-2 top-1/2 -translate-y-1/2">
+                  <X className="w-3 h-3 text-text-muted hover:text-text-primary" />
+                </button>
+              )}
+            </div>
+
+            {/* Fondo */}
+            {fondoOptions.length > 0 && (
+              <select
+                value={filterFondo}
+                onChange={e => { setFilterFondo(e.target.value); setPage(1); }}
+                className={clsx(
+                  'text-xs border rounded-lg px-2 py-1.5 focus:outline-none focus:border-lime-400 transition-colors',
+                  filterFondo
+                    ? 'bg-lime-50 border-lime-300 text-lime-700 font-medium'
+                    : 'bg-surface-card border-surface-border text-text-primary'
+                )}
+              >
+                <option value="">Todos los fondos</option>
+                {fondoOptions.map(f => <option key={f} value={f}>{f}</option>)}
+              </select>
+            )}
+
+            {/* Chips de reglas activas */}
+            {filterReglas.length > 0 && (
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {filterReglas.map(r => (
+                  <span key={r} className="flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-red-100 text-red-700 border border-red-200 font-medium">
+                    R{r}
+                    <button onClick={() => toggleRegla(r)}><X className="w-2.5 h-2.5" /></button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* Contador + limpiar */}
+            <div className="ml-auto flex items-center gap-2">
+              <span className="text-xs text-text-muted tabular-nums">
+                {filtered.length} de {items.length}
+              </span>
+              {(search || filterFondo || filterReglas.length > 0) && (
+                <button
+                  onClick={() => { setSearch(''); setFilterFondo(''); setFilterReglas([]); setPage(1); }}
+                  className="flex items-center gap-1 text-xs text-text-secondary hover:text-red-500 px-2 py-1 rounded-lg border border-surface-border hover:border-red-200 bg-surface-card transition-colors"
+                >
+                  <X className="w-3 h-3" /> Limpiar
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* ── Tabla ──────────────────────────────────────────────────────── */}
+          <div className="flex-1 overflow-auto">
+            {filtered.length === 0 ? (
+              <div className="flex flex-col items-center justify-center h-full text-text-muted">
+                <Search className="w-8 h-8 mb-2 opacity-30" />
+                <p className="text-sm">Sin resultados para los filtros aplicados</p>
+              </div>
+            ) : (
+              <table className="w-full text-xs border-collapse">
+                <thead className="sticky top-0 z-10 bg-surface border-b border-surface-border">
+                  <tr>
+                    <Th col="loan_id">ID</Th>
+                    <Th col="nombre">Nombre</Th>
+                    <Th col="fondo">Fondo</Th>
+                    <Th col="estatus">Estatus</Th>
+                    <Th col="cantidad" className="text-right">Monto</Th>
+                    <Th col="total_a_pagar" className="text-right">Total pagar</Th>
+                    {REGLAS.map(r => (
+                      <th key={r.id} title={r.desc}
+                        className="px-2 py-2.5 text-center text-xs font-semibold text-text-secondary whitespace-nowrap">
+                        R{r.id}
+                      </th>
+                    ))}
+                    <th className="px-3 py-2.5 text-xs font-semibold text-text-secondary">Detalle</th>
+                    <th className="px-3 py-2.5" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {pageItems.map((item, idx) => {
+                    const failSet = new Set(item.alerts.map(a => a.regla));
+                    return (
+                      <tr key={item.loan_id}
+                        className={clsx(
+                          'border-b border-surface-border hover:bg-amber-50/40 transition-colors',
+                          idx % 2 === 0 ? 'bg-white' : 'bg-surface-card'
+                        )}
+                      >
+                        <td className="px-3 py-2.5 font-mono text-text-secondary">#{item.loan_id}</td>
+                        <td className="px-3 py-2.5 font-medium text-text-primary max-w-[160px] truncate">{item.nombre}</td>
+                        <td className="px-3 py-2.5 text-text-secondary">{item.fondo || '—'}</td>
+                        <td className="px-3 py-2.5">
+                          {item.estatus
+                            ? <span className="px-1.5 py-0.5 rounded-full bg-surface border border-surface-border text-text-muted">{item.estatus}</span>
+                            : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-text-secondary">{formatCurrency(item.cantidad)}</td>
+                        <td className="px-3 py-2.5 text-right tabular-nums text-text-secondary">{formatCurrency(item.total_a_pagar)}</td>
+
+                        {/* Celdas R1–R5 */}
+                        {REGLAS.map(r => (
+                          <td key={r.id} className="px-2 py-2.5 text-center">
+                            {failSet.has(r.id)
+                              ? <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-red-100 text-red-600 font-bold text-xs">✗</span>
+                              : <span className="inline-flex items-center justify-center w-5 h-5 text-text-muted opacity-30 text-xs">—</span>}
+                          </td>
+                        ))}
+
+                        {/* Detalle de alertas */}
+                        <td className="px-3 py-2.5 text-text-muted max-w-[260px]">
+                          <ul className="space-y-0.5">
+                            {item.alerts.map(a => (
+                              <li key={a.regla} className="flex items-start gap-1">
+                                <span className="font-bold text-red-500 flex-shrink-0">R{a.regla}:</span>
+                                <span className="text-text-secondary">{a.msg}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </td>
+
+                        {/* Acción: ir al préstamo */}
+                        <td className="px-3 py-2.5">
+                          <button
+                            onClick={() => navigate(`/historial-prestamos?loanId=${item.loan_id}&nombre=${encodeURIComponent(item.nombre)}`)}
+                            title="Ver en historial"
+                            className="flex items-center gap-1 text-xs text-lime-600 hover:text-lime-800 hover:underline font-medium whitespace-nowrap"
+                          >
+                            Ver <ExternalLink className="w-3 h-3" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+
+          {/* ── Paginación ─────────────────────────────────────────────────── */}
+          {totalPages > 1 && (
+            <div className="flex-shrink-0 border-t border-surface-border px-6 py-2.5 bg-surface-card flex items-center justify-between">
+              <p className="text-xs text-text-muted">
+                Página {page} de {totalPages} · {filtered.length} registros
+              </p>
+              <div className="flex items-center gap-1">
+                <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}
+                  className="p-1.5 rounded-lg border border-surface-border bg-white text-text-secondary hover:bg-surface-hover disabled:opacity-40 transition-colors">
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                {Array.from({ length: Math.min(7, totalPages) }, (_, i) => {
+                  let p;
+                  if (totalPages <= 7) p = i + 1;
+                  else if (page <= 4) p = i + 1;
+                  else if (page >= totalPages - 3) p = totalPages - 6 + i;
+                  else p = page - 3 + i;
+                  return (
+                    <button key={p} onClick={() => setPage(p)}
+                      className={clsx(
+                        'w-7 h-7 rounded-lg text-xs font-medium transition-colors',
+                        page === p
+                          ? 'bg-lime-500 text-white border border-lime-500'
+                          : 'border border-surface-border bg-white text-text-secondary hover:bg-surface-hover'
+                      )}
+                    >
+                      {p}
+                    </button>
+                  );
+                })}
+                <button onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page === totalPages}
+                  className="p-1.5 rounded-lg border border-surface-border bg-white text-text-secondary hover:bg-surface-hover disabled:opacity-40 transition-colors">
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -12512,7 +14083,7 @@ export default function Birthdays() {
                           </span>}
                     </td>
                     <td className="px-5 py-3 text-right text-text-muted text-xs">
-                      {new Date(entry.sent_at).toLocaleString('es-MX', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' })}
+                      {new Date(entry.sent_at + 'Z').toLocaleString('es-MX', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit', timeZone:'America/Hermosillo' })}
                     </td>
                   </tr>
                 ))}
@@ -12537,7 +14108,7 @@ import {
   Send, Bot, UserCheck, CheckCheck, AlertTriangle,
   Search, ChevronRight, Inbox, Trash2, X,
 } from 'lucide-react';
-import { formatDistanceToNow } from 'date-fns';
+import { format, isToday } from 'date-fns';
 import { es } from 'date-fns/locale';
 
 const STATUS = {
@@ -12550,9 +14121,16 @@ const STATUS = {
 // ─── Item de conversación en la lista ─────────────────────────────────────────
 function ConvItem({ conv, selected, onClick }) {
   const s = STATUS[conv.status] || STATUS.bot;
-  const time = conv.last_message_time
-    ? formatDistanceToNow(new Date(conv.last_message_time), { addSuffix: true, locale: es })
-    : '';
+  const time = (() => {
+    if (!conv.last_message_time) return '';
+    // SQLite datetime('now') retorna UTC sin indicador de zona ("2026-03-26 14:32:05").
+    // Convertir a ISO 8601 UTC explícito para que JS lo interprete correctamente.
+    const raw = conv.last_message_time;
+    const d = new Date(raw.includes('T') ? raw : raw.replace(' ', 'T') + 'Z');
+    if (isNaN(d.getTime())) return '';
+    if (isToday(d)) return d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Hermosillo' });
+    return d.toLocaleDateString('es-MX', { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'America/Hermosillo' }).replace(/\./g, '');
+  })();
   return (
     <button onClick={onClick}
       className={clsx(
@@ -12609,7 +14187,7 @@ function MsgBubble({ msg }) {
         )}
         <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
         <p className="text-text-muted text-xs mt-1 text-right">
-          {new Date(msg.timestamp).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}
+          {new Date(typeof msg.timestamp === 'string' && !msg.timestamp.includes('T') ? msg.timestamp.replace(' ', 'T') + 'Z' : msg.timestamp).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Hermosillo' })}
         </p>
       </div>
     </div>
@@ -12709,7 +14287,21 @@ export default function Conversations() {
   // ── Carga de datos ───────────────────────────────────────────────────────────
   const loadConvs = useCallback(async () => {
     const { data } = await API.get('/conversations');
-    setConvs(data);
+    // Deduplicar por contact_id: el backend retorna ordenado por updated_at DESC,
+    // por lo que el primer registro de cada contacto es siempre el más reciente.
+    const seen = new Set();
+    const deduped = data.filter(conv => {
+      if (seen.has(conv.contact_id)) return false;
+      seen.add(conv.contact_id);
+      return true;
+    });
+    setConvs(deduped);
+    // Sincronizar selected con datos frescos
+    setSelected(prev => {
+      if (!prev) return null;
+      const fresh = deduped.find(c => c.id === prev.id);
+      return fresh || prev;
+    });
   }, []);
 
   const loadMsgs = useCallback(async id => {
@@ -13863,6 +15455,1055 @@ export default function FAQ() {
 }
 </file>
 
+<file path="frontend/src/pages/HistorialPrestamos.jsx">
+// src/pages/HistorialPrestamos.jsx
+import React, { useState, useEffect, useRef } from 'react';
+import API from '../lib/api';
+import {
+  History, User, Search, ChevronRight, ChevronLeft,
+  RefreshCw, AlertCircle, DollarSign, Calendar, Hash,
+  Phone, CreditCard, Users, X, ArrowUp, ArrowDown,
+  ArrowUpDown, SlidersHorizontal, Pencil, Save, Plus,
+  CheckCircle, Trash2,
+} from 'lucide-react';
+import clsx from 'clsx';
+
+// ─── Panel izquierdo: lista de usuarios ────────────────────────────────────────
+function UserList({ users, loading, error, selected, onSelect }) {
+  const [search, setSearch] = useState('');
+
+  const filtered = users.filter(u =>
+    u.nombre.toLowerCase().includes(search.toLowerCase())
+  );
+
+  return (
+    <div className="flex flex-col h-full">
+      {/* Header */}
+      <div className="px-4 py-3 border-b border-surface-border flex-shrink-0">
+        <p className="text-xs font-semibold text-text-muted uppercase tracking-wide mb-2">
+          Titulares
+        </p>
+        <div className="relative">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-text-muted" />
+          <input
+            type="text"
+            placeholder="Buscar titular…"
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            className="w-full pl-8 pr-3 py-1.5 text-xs bg-surface border border-surface-border rounded-lg focus:outline-none focus:border-lime-400 text-text-primary placeholder:text-text-muted"
+          />
+        </div>
+      </div>
+
+      {/* Lista */}
+      <div className="flex-1 overflow-y-auto">
+        {loading && (
+          <div className="flex items-center justify-center py-10">
+            <RefreshCw className="w-5 h-5 text-text-muted animate-spin" />
+          </div>
+        )}
+        {error && !loading && (
+          <div className="p-4 text-center">
+            <AlertCircle className="w-8 h-8 text-red-400 mx-auto mb-2" />
+            <p className="text-xs text-red-500">{error}</p>
+          </div>
+        )}
+        {!loading && !error && filtered.length === 0 && (
+          <div className="p-4 text-center text-text-muted">
+            <Users className="w-8 h-8 mx-auto mb-2 opacity-30" />
+            <p className="text-xs">{search ? 'Sin resultados' : 'Sin titulares'}</p>
+          </div>
+        )}
+        {!loading && !error && filtered.map(u => (
+          <button
+            key={u.nombre}
+            onClick={() => onSelect(u.nombre)}
+            className={clsx(
+              'w-full flex items-center gap-2.5 px-4 py-2.5 text-left border-b border-surface-border transition-colors',
+              selected === u.nombre
+                ? 'bg-lime-50 border-l-2 border-l-lime-500'
+                : 'hover:bg-surface-hover'
+            )}
+          >
+            <div className="w-7 h-7 rounded-full bg-lime-100 flex items-center justify-center flex-shrink-0">
+              <span className="text-lime-700 text-xs font-bold">
+                {u.nombre[0]?.toUpperCase()}
+              </span>
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className={clsx(
+                'text-xs font-medium truncate',
+                selected === u.nombre ? 'text-lime-700' : 'text-text-primary'
+              )}>
+                {u.nombre}
+              </p>
+              <p className="text-xs text-text-muted">
+                {u.total_prestamos} préstamo{u.total_prestamos !== 1 ? 's' : ''}
+              </p>
+            </div>
+            {selected === u.nombre && (
+              <ChevronRight className="w-3.5 h-3.5 text-lime-500 flex-shrink-0" />
+            )}
+          </button>
+        ))}
+      </div>
+
+      {!loading && !error && users.length > 0 && (
+        <div className="px-4 py-2 border-t border-surface-border flex-shrink-0">
+          <p className="text-xs text-text-muted text-center">
+            {filtered.length} titular{filtered.length !== 1 ? 'es' : ''}
+            {search ? ` de ${users.length}` : ''}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Helpers numéricos ────────────────────────────────────────────────────────
+function parseAmount(str) {
+  if (!str) return 0;
+  const n = parseFloat(String(str).replace(/[^0-9.]/g, ''));
+  return isNaN(n) ? 0 : n;
+}
+
+function formatCurrency(amount) {
+  if (amount === 0) return '—';
+  return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 }).format(amount);
+}
+
+const INACTIVE_STATUSES = ['pagado', 'liquidado', 'cancelado', 'cerrado', 'vencido'];
+function isActive(loan) {
+  if (!loan.estatus) return true;
+  return !INACTIVE_STATUSES.some(s => loan.estatus.toLowerCase().includes(s));
+}
+
+// ─── Helper: parsear fecha DD/MM/YYYY o YYYY-MM-DD a timestamp ───────────────
+function parseDate(str) {
+  if (!str) return 0;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return new Date(str).getTime();
+  if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(str)) {
+    const [d, m, y] = str.split('/');
+    return new Date(`${y}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`).getTime();
+  }
+  return 0;
+}
+
+// ─── Préstamos del usuario ──────────────────────────────────────────────────────
+function LoanList({ nombre, loans, loading, error, onSelect, selectedLoanId }) {
+  const [filterFondo,      setFilterFondo]      = useState('');
+  const [filterEstatus,    setFilterEstatus]    = useState('');
+  const [filterValidation, setFilterValidation] = useState(null); // null | 'any' | 1..5
+  const [sortBy,           setSortBy]           = useState('');
+  const [sortDir,          setSortDir]          = useState('asc');
+  const scrollRef = useRef(null);
+
+  // ESC para limpiar filtros
+  useEffect(() => {
+    function onKey(e) { if (e.key === 'Escape') clearAll(); }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  function clearAll() {
+    setFilterFondo(''); setFilterEstatus(''); setFilterValidation(null);
+    setSortBy('');      setSortDir('asc');
+  }
+
+  function toggleSort(field) {
+    if (sortBy !== field)       { setSortBy(field); setSortDir('asc'); }
+    else if (sortDir === 'asc') { setSortDir('desc'); }
+    else                        { setSortBy(''); setSortDir('asc'); }
+  }
+
+  if (loading) return (
+    <div className="flex items-center justify-center h-full">
+      <RefreshCw className="w-6 h-6 text-text-muted animate-spin" />
+    </div>
+  );
+  if (error) return (
+    <div className="flex flex-col items-center justify-center h-full text-center p-6">
+      <AlertCircle className="w-10 h-10 text-red-400 mb-3" />
+      <p className="text-sm text-red-500">{error}</p>
+    </div>
+  );
+
+  // ── KPIs ────────────────────────────────────────────────────────────────────
+  const activeLoans    = loans.filter(isActive);
+  const totalPrestado  = loans.reduce((acc, l) => acc + parseAmount(l.cantidad), 0);
+  const deudaActiva    = activeLoans.reduce((acc, l) => acc + parseAmount(l.total_a_pagar), 0);
+  const cuotaQuincenal = activeLoans.reduce((acc, l) => {
+    const plazo = parseFloat(l.plazo) || 0;
+    return acc + (plazo > 0 ? parseAmount(l.total_a_pagar) / plazo : 0);
+  }, 0);
+  const kpis = [
+    { label: 'Total préstamos', value: loans.length,              sub: `${activeLoans.length} activo${activeLoans.length !== 1 ? 's' : ''}`, color: 'text-text-primary', bg: 'bg-surface'   },
+    { label: 'Total prestado',  value: formatCurrency(totalPrestado),  sub: 'suma de montos',          color: 'text-blue-700',        bg: 'bg-blue-50'  },
+    { label: 'Deuda activa',    value: formatCurrency(deudaActiva),    sub: 'total a pagar activos',   color: 'text-amber-700',       bg: 'bg-amber-50' },
+    { label: 'Cuota quincenal', value: formatCurrency(cuotaQuincenal), sub: 'acumulada activos',       color: 'text-lime-700',        bg: 'bg-lime-50'  },
+  ];
+
+  // ── Opciones únicas para dropdowns ──────────────────────────────────────────
+  const fondoOptions   = [...new Set(loans.map(l => l.fondo).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+  const estatusOptions = [...new Set(loans.map(l => l.estatus).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es'));
+
+  // ── Validaciones por préstamo (para chips de alerta) ─────────────────────────
+  const loanAlerts = loans.reduce((map, l) => {
+    map[l.loan_id] = runValidations(l);
+    return map;
+  }, {});
+  const alertChips = [1, 2, 3, 4, 5]
+    .map(r => ({ regla: r, count: loans.filter(l => loanAlerts[l.loan_id].some(a => a.regla === r)).length }))
+    .filter(c => c.count > 0);
+  const totalWithAlerts = loans.filter(l => loanAlerts[l.loan_id].length > 0).length;
+
+  // ── Filtrado + ordenamiento ──────────────────────────────────────────────────
+  const filtered = [...loans]
+    .filter(l => !filterFondo   || l.fondo   === filterFondo)
+    .filter(l => !filterEstatus || l.estatus === filterEstatus)
+    .filter(l => {
+      if (!filterValidation) return true;
+      const alerts = loanAlerts[l.loan_id];
+      if (filterValidation === 'any') return alerts.length > 0;
+      return alerts.some(a => a.regla === filterValidation);
+    })
+    .sort((a, b) => {
+      if (!sortBy) return 0;
+      if (sortBy === 'inicio_descuento') {
+        const diff = parseDate(a.inicio_descuento) - parseDate(b.inicio_descuento);
+        return sortDir === 'asc' ? diff : -diff;
+      }
+      const va  = (a[sortBy] || '').toString();
+      const vb  = (b[sortBy] || '').toString();
+      const cmp = va.localeCompare(vb, 'es');
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+
+  const hasFilters = !!(filterFondo || filterEstatus || sortBy || filterValidation);
+
+  // ── Icono de ordenamiento ────────────────────────────────────────────────────
+  function SortIcon({ field }) {
+    if (sortBy !== field) return <ArrowUpDown className="w-3 h-3 opacity-30" />;
+    return sortDir === 'asc'
+      ? <ArrowUp   className="w-3 h-3 text-lime-600" />
+      : <ArrowDown className="w-3 h-3 text-lime-600" />;
+  }
+
+  return (
+    <div className="flex flex-col h-full">
+
+      {/* ── Header usuario ─────────────────────────────────────────────────── */}
+      <div className="px-6 py-4 border-b border-surface-border flex-shrink-0 bg-white">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-full bg-lime-100 flex items-center justify-center">
+            <span className="text-lime-700 text-sm font-bold">{nombre[0]?.toUpperCase()}</span>
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-text-primary">{nombre}</h2>
+            <p className="text-xs text-text-muted">{loans.length} préstamo{loans.length !== 1 ? 's' : ''}</p>
+          </div>
+        </div>
+      </div>
+
+      {/* ── KPI cards ──────────────────────────────────────────────────────── */}
+      {loans.length > 0 && (
+        <div className="px-4 pt-4 pb-2 grid grid-cols-2 gap-2 flex-shrink-0 border-b border-surface-border bg-white">
+          {kpis.map(k => (
+            <div key={k.label} className={`${k.bg} rounded-xl px-3 py-2.5 border border-surface-border`}>
+              <p className="text-xs mb-0.5" style={{ color: '#252729' }}>{k.label}</p>
+              <p className={`text-sm font-bold ${k.color} leading-tight`}>{k.value}</p>
+              <p className="text-xs text-text-muted mt-0.5">{k.sub}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* ── Chips de alertas de validación ─────────────────────────────────── */}
+      {loans.length > 0 && totalWithAlerts > 0 && (
+        <div className="flex-shrink-0 border-b border-surface-border bg-amber-50 px-4 py-2.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <AlertCircle className="w-3.5 h-3.5 text-amber-600 flex-shrink-0" />
+            <span className="text-xs font-semibold text-amber-700 mr-1">Alertas:</span>
+
+            {/* Chip: todos con alguna alerta */}
+            <button
+              onClick={() => setFilterValidation(filterValidation === 'any' ? null : 'any')}
+              className={clsx(
+                'flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border font-medium transition-colors',
+                filterValidation === 'any'
+                  ? 'bg-amber-500 border-amber-500 text-white'
+                  : 'bg-white border-amber-300 text-amber-700 hover:bg-amber-100'
+              )}
+            >
+              Todas · {totalWithAlerts}
+            </button>
+
+            {/* Chips por regla */}
+            {alertChips.map(({ regla, count }) => (
+              <button
+                key={regla}
+                onClick={() => setFilterValidation(filterValidation === regla ? null : regla)}
+                title={['',
+                  'Plazo ≠ nº de filas',
+                  'Suma col O ≠ total a pagar',
+                  'Suma col N ≠ col M',
+                  'Col M + monto ≠ total a pagar',
+                  'Col Q ≠ nº de filas',
+                ][regla]}
+                className={clsx(
+                  'flex items-center gap-1 text-xs px-2 py-0.5 rounded-full border font-medium transition-colors',
+                  filterValidation === regla
+                    ? 'bg-red-500 border-red-500 text-white'
+                    : 'bg-white border-red-200 text-red-600 hover:bg-red-50'
+                )}
+              >
+                R{regla} · {count}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ── Panel de filtros fijo ───────────────────────────────────────────── */}
+      {loans.length > 0 && (
+        <div className="flex-shrink-0 border-b border-surface-border bg-surface px-4 py-3 space-y-2.5">
+
+          {/* Fila 1: Fondo + Estatus */}
+          <div className="grid grid-cols-2 gap-2">
+
+            {/* Fondo */}
+            <div>
+              <button
+                onClick={() => toggleSort('fondo')}
+                className={clsx(
+                  'flex items-center gap-1 mb-1.5 text-xs font-medium transition-colors',
+                  sortBy === 'fondo' ? 'text-lime-700' : 'text-text-secondary hover:text-lime-600'
+                )}
+              >
+                Fondo <SortIcon field="fondo" />
+              </button>
+              <select
+                value={filterFondo}
+                onChange={e => setFilterFondo(e.target.value)}
+                className={clsx(
+                  'w-full text-xs border rounded-lg px-2 py-1.5 focus:outline-none focus:border-lime-400 transition-colors',
+                  filterFondo
+                    ? 'bg-lime-50 border-lime-300 text-lime-700 font-medium'
+                    : 'bg-surface-card border-surface-border text-text-primary'
+                )}
+              >
+                <option value="">Todos</option>
+                {fondoOptions.map(v => <option key={v} value={v}>{v}</option>)}
+              </select>
+            </div>
+
+            {/* Estatus */}
+            <div>
+              <button
+                onClick={() => toggleSort('estatus')}
+                className={clsx(
+                  'flex items-center gap-1 mb-1.5 text-xs font-medium transition-colors',
+                  sortBy === 'estatus' ? 'text-lime-700' : 'text-text-secondary hover:text-lime-600'
+                )}
+              >
+                Estatus <SortIcon field="estatus" />
+              </button>
+              <select
+                value={filterEstatus}
+                onChange={e => setFilterEstatus(e.target.value)}
+                className={clsx(
+                  'w-full text-xs border rounded-lg px-2 py-1.5 focus:outline-none focus:border-lime-400 transition-colors',
+                  filterEstatus
+                    ? 'bg-lime-50 border-lime-300 text-lime-700 font-medium'
+                    : 'bg-surface-card border-surface-border text-text-primary'
+                )}
+              >
+                <option value="">Todos</option>
+                {estatusOptions.map(v => <option key={v} value={v}>{v}</option>)}
+              </select>
+            </div>
+          </div>
+
+          {/* Fila 2: Inicio descuento + contador + limpiar */}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => toggleSort('inicio_descuento')}
+              className={clsx(
+                'flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-colors',
+                sortBy === 'inicio_descuento'
+                  ? 'bg-lime-50 border-lime-300 text-lime-700 font-medium'
+                  : 'bg-surface-card border-surface-border text-text-secondary hover:border-lime-300 hover:text-lime-600'
+              )}
+            >
+              <Calendar className="w-3 h-3" />
+              Inicio descuento
+              <SortIcon field="inicio_descuento" />
+            </button>
+
+            <div className="flex items-center gap-2 ml-auto">
+              <span className={clsx(
+                'text-xs tabular-nums',
+                hasFilters ? 'text-lime-700 font-semibold' : 'text-text-muted'
+              )}>
+                {filtered.length}{hasFilters && ` de ${loans.length}`}
+              </span>
+
+              {hasFilters && (
+                <button
+                  onClick={clearAll}
+                  title="Limpiar filtros (ESC)"
+                  className="flex items-center gap-1 text-xs text-text-secondary hover:text-red-500 px-2 py-1 rounded-lg border border-surface-border hover:border-red-200 bg-surface-card transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                  Limpiar
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Lista de préstamos ─────────────────────────────────────────────── */}
+      <div ref={scrollRef} className="flex-1 overflow-y-auto p-4 space-y-3">
+
+        {loans.length === 0 && (
+          <div className="text-center py-12 text-text-muted">
+            <DollarSign className="w-10 h-10 mx-auto mb-2 opacity-30" />
+            <p className="text-sm">Sin préstamos registrados</p>
+          </div>
+        )}
+
+        {loans.length > 0 && filtered.length === 0 && (
+          <div className="text-center py-12 text-text-muted">
+            <SlidersHorizontal className="w-10 h-10 mx-auto mb-2 opacity-30" />
+            <p className="text-sm font-medium text-text-primary">Sin resultados</p>
+            <p className="text-xs mt-1">Ningún préstamo coincide con los filtros activos</p>
+            <button
+              onClick={clearAll}
+              className="mt-3 text-xs text-lime-600 hover:text-lime-700 hover:underline"
+            >
+              Limpiar filtros
+            </button>
+          </div>
+        )}
+
+        {filtered.map(loan => (
+          <button
+            key={loan.loan_id}
+            onClick={() => onSelect(loan.loan_id)}
+            className={clsx(
+              'w-full text-left rounded-2xl border p-4 transition-all',
+              selectedLoanId === loan.loan_id
+                ? 'bg-lime-50 border-lime-300 shadow-sm'
+                : 'bg-surface-card border-surface-border hover:bg-surface-hover hover:border-lime-200'
+            )}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center flex-wrap gap-1.5 mb-2">
+                  <span className="text-xs font-mono bg-surface border border-surface-border px-2 py-0.5 rounded-lg text-text-secondary">
+                    #{loan.loan_id}
+                  </span>
+                  {loan.fondo && (
+                    <span className={clsx(
+                      'text-xs px-2 py-0.5 rounded-full border',
+                      filterFondo === loan.fondo
+                        ? 'bg-lime-50 text-lime-700 border-lime-300'
+                        : 'bg-blue-50 text-blue-700 border-blue-200'
+                    )}>
+                      {loan.fondo}
+                    </span>
+                  )}
+                  {loan.estatus && (
+                    <span className={clsx(
+                      'text-xs px-2 py-0.5 rounded-full border',
+                      filterEstatus === loan.estatus
+                        ? 'bg-lime-50 text-lime-700 border-lime-300'
+                        : 'bg-surface text-text-muted border-surface-border'
+                    )}>
+                      {loan.estatus}
+                    </span>
+                  )}
+                  {loanAlerts[loan.loan_id]?.length > 0 && (
+                    <span className="flex items-center gap-0.5 text-xs px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 font-medium">
+                      <AlertCircle className="w-2.5 h-2.5" />
+                      {loanAlerts[loan.loan_id].length}
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                  <div className="flex items-center gap-1 text-text-secondary">
+                    <DollarSign className="w-3 h-3 text-text-muted" />
+                    <span className="font-medium text-text-primary">{loan.cantidad || '—'}</span>
+                  </div>
+                  <div className="flex items-center gap-1 text-text-secondary">
+                    <CreditCard className="w-3 h-3 text-text-muted" />
+                    <span>Total: {loan.total_a_pagar || '—'}</span>
+                  </div>
+                  <div className="flex items-center gap-1 text-text-secondary">
+                    <Hash className="w-3 h-3 text-text-muted" />
+                    <span>{loan.plazo ? `${loan.plazo} pagos` : '—'}</span>
+                  </div>
+                  {loan.fecha_autorizacion && (
+                    <div className="flex items-center gap-1 text-text-secondary">
+                      <Calendar className="w-3 h-3 text-text-muted" />
+                      <span>{loan.fecha_autorizacion}</span>
+                    </div>
+                  )}
+                  {loan.inicio_descuento && (
+                    <div className="flex items-center gap-1 text-text-secondary col-span-2">
+                      <Calendar className={clsx('w-3 h-3', sortBy === 'inicio_descuento' ? 'text-lime-500' : 'text-text-muted')} />
+                      <span className="text-text-muted">Inicio desc.:</span>
+                      <span className="font-medium text-text-primary">{loan.inicio_descuento}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <ChevronRight className={clsx(
+                'w-4 h-4 flex-shrink-0 mt-1 transition-colors',
+                selectedLoanId === loan.loan_id ? 'text-lime-500' : 'text-text-muted'
+              )} />
+            </div>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── Validaciones de consistencia por préstamo ────────────────────────────────
+const MARGIN = 1; // diferencia máxima permitida (1 peso)
+
+function runValidations(loan) {
+  const alerts = [];
+  const rows = loan.amortizacion || [];
+  // Usar campos pre-calculados del backend cuando están disponibles (vista lista),
+  // si no, calcular desde las filas de amortización (vista detalle).
+  const rowCount = loan.row_count ?? rows.length;
+
+  // Regla 1: plazo declarado == número de filas
+  const plazoNum = parseFloat(loan.plazo) || 0;
+  if (plazoNum > 0 && plazoNum !== rowCount) {
+    alerts.push({
+      regla: 1,
+      msg: `Plazo declarado (${plazoNum}) no coincide con el número de filas registradas (${rowCount}).`,
+    });
+  }
+
+  // Regla 2: suma de col_o ≈ total_a_pagar
+  const totalAPagar = parseAmount(loan.total_a_pagar);
+  if (totalAPagar > 0) {
+    const sumO = loan.sum_col_o ?? rows.reduce((acc, r) => acc + parseAmount(r.col_o), 0);
+    if (sumO > 0 && Math.abs(sumO - totalAPagar) > MARGIN) {
+      alerts.push({
+        regla: 2,
+        msg: `Suma acumulada col O (${formatCurrency(sumO)}) difiere del total a pagar (${formatCurrency(totalAPagar)}).`,
+      });
+    }
+  }
+
+  // Regla 3: suma de col_n ≈ col_m (total intereses declarado)
+  const colM = parseAmount(loan.col_m);
+  if (colM > 0) {
+    const sumN = loan.sum_col_n ?? rows.reduce((acc, r) => acc + parseAmount(r.col_n), 0);
+    if (sumN > 0 && Math.abs(sumN - colM) > MARGIN) {
+      alerts.push({
+        regla: 3,
+        msg: `Suma acumulada col N (${formatCurrency(sumN)}) difiere del total en col M (${formatCurrency(colM)}).`,
+      });
+    }
+  }
+
+  // Regla 4: col_m + cantidad ≈ total_a_pagar
+  const cantidad = parseAmount(loan.cantidad);
+  if (colM > 0 && cantidad > 0 && totalAPagar > 0) {
+    const calc = colM + cantidad;
+    if (Math.abs(calc - totalAPagar) > MARGIN) {
+      alerts.push({
+        regla: 4,
+        msg: `Col M (${formatCurrency(colM)}) + Monto (${formatCurrency(cantidad)}) = ${formatCurrency(calc)}, pero total a pagar es ${formatCurrency(totalAPagar)}.`,
+      });
+    }
+  }
+
+  // Regla 5: col_q == número de filas
+  const colQ = parseFloat(loan.col_q) || 0;
+  if (colQ > 0 && colQ !== rowCount) {
+    alerts.push({
+      regla: 5,
+      msg: `Col Q declara ${colQ} pago${colQ !== 1 ? 's' : ''}, pero hay ${rowCount} fila${rowCount !== 1 ? 's' : ''} registradas.`,
+    });
+  }
+
+  return alerts;
+}
+
+// ─── Tabla de amortización (con edición) ───────────────────────────────────────
+function AmortizationView({ loanId, onBack }) {
+  const [loan,       setLoan]       = useState(null);
+  const [loading,    setLoading]    = useState(true);
+  const [error,      setError]      = useState(null);
+
+  const [editMode,   setEditMode]   = useState(false);
+  const [editRows,   setEditRows]   = useState([]);
+  const [saving,     setSaving]     = useState(false);
+  const [saveError,  setSaveError]  = useState(null);
+  const [saveOk,     setSaveOk]     = useState(false);
+
+  function loadLoan() {
+    setLoading(true); setError(null); setLoan(null);
+    setSaveOk(false); setEditMode(false);
+    API.get(`/loans/catalog/${encodeURIComponent(loanId)}`)
+      .then(({ data }) => setLoan(data))
+      .catch(err => setError(err.response?.data?.error || 'Error al cargar préstamo'))
+      .finally(() => setLoading(false));
+  }
+
+  useEffect(() => { loadLoan(); }, [loanId]);
+
+  function enterEditMode() {
+    setSaveOk(false); setSaveError(null);
+    // Clonar amortización para edición sin mutar el original
+    setEditRows((loan.amortizacion || []).map(r => ({ ...r })));
+    setEditMode(true);
+  }
+
+  function cancelEdit() {
+    setEditMode(false); setSaveError(null);
+  }
+
+  function updateRow(idx, field, value) {
+    setEditRows(prev => {
+      const next = [...prev];
+      next[idx] = { ...next[idx], [field]: value };
+      return next;
+    });
+  }
+
+  function addRow() {
+    setEditRows(prev => [...prev, { fecha: '', cuota: '', _isNew: true }]);
+  }
+
+  function removeNewRow(idx) {
+    setEditRows(prev => prev.filter((_, i) => i !== idx));
+  }
+
+  async function handleSave() {
+    setSaveError(null);
+
+    // Validar que ninguna fila esté vacía
+    for (let i = 0; i < editRows.length; i++) {
+      const r = editRows[i];
+      if (!r.fecha.trim() || !r.cuota.trim()) {
+        setSaveError(`Fila ${i + 1}: fecha y cuota no pueden estar vacías`);
+        return;
+      }
+    }
+
+    const original   = loan.amortizacion || [];
+    // Filas existentes que cambiaron
+    const updates = editRows
+      .filter(r => r._sheet_row)
+      .filter((r, idx) => {
+        const orig = original[idx];
+        return orig && (r.fecha !== orig.fecha || r.cuota !== orig.cuota);
+      })
+      .map(r => ({ _sheet_row: r._sheet_row, fecha: r.fecha.trim(), cuota: r.cuota.trim() }));
+
+    // Filas nuevas
+    const additions = editRows
+      .filter(r => r._isNew)
+      .map(r => ({ fecha: r.fecha.trim(), cuota: r.cuota.trim() }));
+
+    if (updates.length === 0 && additions.length === 0) {
+      setEditMode(false);
+      return;
+    }
+
+    // Última fila del préstamo en la hoja (para insertar adyacente)
+    const lastSheetRow = (loan.amortizacion?.length > 0)
+      ? Math.max(...loan.amortizacion.map(r => r._sheet_row || 0)) || null
+      : null;
+
+    setSaving(true);
+    try {
+      await API.put(`/loans/catalog/${encodeURIComponent(loanId)}/amortization`, { updates, additions, lastSheetRow });
+      setSaveOk(true);
+      setEditMode(false);
+      // Recargar desde backend (caché invalidado)
+      loadLoan();
+    } catch(err) {
+      setSaveError(err.response?.data?.error || 'Error al guardar en la hoja de cálculo');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (loading) return (
+    <div className="flex items-center justify-center h-full">
+      <RefreshCw className="w-6 h-6 text-text-muted animate-spin" />
+    </div>
+  );
+  if (error) return (
+    <div className="flex flex-col items-center justify-center h-full text-center p-6">
+      <AlertCircle className="w-10 h-10 text-red-400 mb-3" />
+      <p className="text-sm text-red-500">{error}</p>
+      <button onClick={onBack} className="mt-3 text-xs text-text-muted hover:text-text-primary">
+        ← Volver
+      </button>
+    </div>
+  );
+
+  const displayRows = editMode ? editRows : (loan.amortizacion || []);
+
+  return (
+    <div className="flex flex-col h-full">
+
+      {/* ── Header ─────────────────────────────────────────────────────────── */}
+      <div className="px-6 py-4 border-b border-surface-border flex-shrink-0">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex-1 min-w-0">
+            <button onClick={onBack}
+              className="flex items-center gap-1 text-xs text-text-muted hover:text-lime-600 mb-3 transition-colors">
+              <ChevronLeft className="w-3.5 h-3.5" /> Volver a préstamos
+            </button>
+            <h2 className="text-base font-bold text-text-primary mb-1">{loan.nombre}</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-mono bg-surface border border-surface-border px-2 py-0.5 rounded-lg text-text-secondary">
+                #{loan.loan_id}
+              </span>
+              {loan.fondo && (
+                <span className="text-xs bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">
+                  {loan.fondo}
+                </span>
+              )}
+              {loan.estatus && (
+                <span className="text-xs bg-surface text-text-muted border border-surface-border px-2 py-0.5 rounded-full">
+                  {loan.estatus}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Botones editar / guardar / cancelar */}
+          <div className="flex-shrink-0 flex items-center gap-2 mt-6">
+            {!editMode ? (
+              <button onClick={enterEditMode}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface-card border border-surface-border hover:bg-surface-hover hover:border-lime-300 text-text-secondary hover:text-lime-700 rounded-xl transition-colors">
+                <Pencil className="w-3.5 h-3.5" /> Editar
+              </button>
+            ) : (
+              <>
+                <button onClick={cancelEdit} disabled={saving}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface-card border border-surface-border hover:bg-surface-hover text-text-secondary rounded-xl transition-colors disabled:opacity-50">
+                  <X className="w-3.5 h-3.5" /> Cancelar
+                </button>
+                <button onClick={handleSave} disabled={saving}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-lime-500 hover:bg-lime-600 text-white rounded-xl transition-colors disabled:opacity-50 shadow-sm">
+                  {saving
+                    ? <><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Guardando…</>
+                    : <><Save className="w-3.5 h-3.5" /> Guardar en Sheets</>}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* ── Resumen ─────────────────────────────────────────────────────────── */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-0 border-b border-surface-border flex-shrink-0">
+        {[
+          { label: 'Monto',       value: loan.cantidad      || '—', icon: DollarSign },
+          { label: 'Total pagar', value: loan.total_a_pagar || '—', icon: CreditCard },
+          { label: 'Plazo',       value: loan.plazo ? `${loan.plazo} pagos` : '—', icon: Hash },
+          { label: 'WhatsApp',    value: loan.whatsapp !== 'SIN_TELEFONO' ? loan.whatsapp : '—', icon: Phone },
+        ].map(s => (
+          <div key={s.label} className="px-5 py-3 border-r border-surface-border last:border-0">
+            <div className="flex items-center gap-1.5 mb-0.5">
+              <s.icon className="w-3 h-3 text-text-muted" />
+              <p className="text-xs text-text-muted">{s.label}</p>
+            </div>
+            <p className="text-sm font-semibold text-text-primary truncate">{s.value}</p>
+          </div>
+        ))}
+      </div>
+
+      {/* ── Mensajes de estado ──────────────────────────────────────────────── */}
+      {saveOk && (
+        <div className="mx-4 mt-3 flex items-center gap-2 bg-lime-50 border border-lime-200 rounded-xl px-4 py-2.5 flex-shrink-0">
+          <CheckCircle className="w-4 h-4 text-lime-600 flex-shrink-0" />
+          <p className="text-xs text-lime-700 font-medium">Cambios guardados correctamente en HISTORIAL P V2</p>
+        </div>
+      )}
+      {saveError && (
+        <div className="mx-4 mt-3 flex items-center gap-2 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 flex-shrink-0">
+          <AlertCircle className="w-4 h-4 text-red-500 flex-shrink-0" />
+          <p className="text-xs text-red-600">{saveError}</p>
+        </div>
+      )}
+
+      {/* ── Alertas de validación ───────────────────────────────────────────── */}
+      {!editMode && (() => {
+        const validationAlerts = runValidations(loan);
+        if (validationAlerts.length === 0) {
+          return (
+            <div className="mx-4 mt-3 flex items-center gap-2 bg-lime-50 border border-lime-200 rounded-xl px-4 py-2.5 flex-shrink-0">
+              <CheckCircle className="w-4 h-4 text-lime-600 flex-shrink-0" />
+              <p className="text-xs text-lime-700 font-medium">Datos consistentes — todas las validaciones pasaron correctamente</p>
+            </div>
+          );
+        }
+        return (
+          <div className="mx-4 mt-3 flex-shrink-0 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+            <div className="flex items-center gap-2 mb-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+              <p className="text-xs font-semibold text-amber-800">
+                {validationAlerts.length} inconsistencia{validationAlerts.length !== 1 ? 's' : ''} detectada{validationAlerts.length !== 1 ? 's' : ''} — ID #{loan.loan_id}
+              </p>
+            </div>
+            <ul className="space-y-1">
+              {validationAlerts.map(a => (
+                <li key={a.regla} className="flex items-start gap-2 text-xs text-amber-700">
+                  <span className="font-bold flex-shrink-0 bg-amber-200 text-amber-800 rounded px-1">R{a.regla}</span>
+                  <span>{a.msg}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })()}
+
+      {/* ── Tabla amortización ──────────────────────────────────────────────── */}
+      <div className="flex-1 overflow-y-auto">
+        <div className={clsx(
+          'px-6 py-3 border-b border-surface-border flex items-center justify-between flex-shrink-0',
+          editMode ? 'bg-amber-50' : 'bg-surface'
+        )}>
+          <p className={clsx(
+            'text-xs font-semibold uppercase tracking-wide',
+            editMode ? 'text-amber-700' : 'text-text-secondary'
+          )}>
+            {editMode ? '✏️  Modo edición' : 'Tabla de amortización'}
+            {' · '}{displayRows.length} pago{displayRows.length !== 1 ? 's' : ''}
+          </p>
+          {editMode && (
+            <button onClick={addRow}
+              className="flex items-center gap-1 text-xs text-lime-700 hover:text-lime-800 bg-lime-50 border border-lime-200 hover:bg-lime-100 px-2.5 py-1 rounded-lg transition-colors font-medium">
+              <Plus className="w-3.5 h-3.5" /> Agregar fila
+            </button>
+          )}
+        </div>
+
+        {displayRows.length === 0 && !editMode && (
+          <div className="text-center py-12 text-text-muted">
+            <Calendar className="w-10 h-10 mx-auto mb-2 opacity-30" />
+            <p className="text-sm">Sin tabla de amortización disponible</p>
+          </div>
+        )}
+
+        {displayRows.length === 0 && editMode && (
+          <div className="text-center py-8 text-text-muted">
+            <p className="text-sm">Sin filas — usa "Agregar fila" para comenzar</p>
+          </div>
+        )}
+
+        {displayRows.length > 0 && (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-surface-border bg-surface sticky top-0">
+                <th className="text-left text-text-muted font-medium px-4 py-2.5 text-xs w-10">#</th>
+                <th className="text-left text-text-muted font-medium px-4 py-2.5 text-xs">Fecha de pago</th>
+                <th className={clsx('font-medium px-4 py-2.5 text-xs', editMode ? 'text-left' : 'text-right')}>
+                  Cuota
+                </th>
+                {editMode && <th className="w-8 px-2" />}
+              </tr>
+            </thead>
+            <tbody>
+              {displayRows.map((row, idx) => (
+                <tr key={idx} className={clsx(
+                  'border-b border-surface-border last:border-0 transition-colors',
+                  editMode
+                    ? row._isNew
+                      ? 'bg-lime-50/60'
+                      : 'bg-white hover:bg-amber-50/40'
+                    : idx % 2 === 0 ? 'bg-surface-card' : 'bg-surface'
+                )}>
+                  <td className="px-4 py-2 text-text-muted text-xs">{idx + 1}</td>
+
+                  {/* Fecha */}
+                  <td className="px-4 py-2 text-xs">
+                    {editMode ? (
+                      <input
+                        type="text"
+                        value={row.fecha}
+                        onChange={e => updateRow(idx, 'fecha', e.target.value)}
+                        placeholder="DD/MM/YYYY"
+                        className="w-full text-xs border border-surface-border rounded-lg px-2 py-1 focus:outline-none focus:border-lime-400 bg-white text-text-primary"
+                      />
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <Calendar className="w-3 h-3 text-text-muted flex-shrink-0" />
+                        {row.fecha}
+                      </div>
+                    )}
+                  </td>
+
+                  {/* Cuota */}
+                  <td className={clsx('px-4 py-2 text-xs', !editMode && 'text-right')}>
+                    {editMode ? (
+                      <input
+                        type="text"
+                        value={row.cuota}
+                        onChange={e => updateRow(idx, 'cuota', e.target.value)}
+                        placeholder="ej. 1500"
+                        className="w-full text-xs border border-surface-border rounded-lg px-2 py-1 focus:outline-none focus:border-lime-400 bg-white text-text-primary"
+                      />
+                    ) : (
+                      <span className="font-semibold text-lime-700">{row.cuota}</span>
+                    )}
+                  </td>
+
+                  {/* Eliminar fila nueva */}
+                  {editMode && (
+                    <td className="px-2 py-2">
+                      {row._isNew && (
+                        <button onClick={() => removeNewRow(idx)}
+                          className="p-1 rounded-lg hover:bg-red-50 text-text-muted hover:text-red-500 transition-colors"
+                          title="Eliminar fila">
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Página principal ───────────────────────────────────────────────────────────
+export default function HistorialPrestamos() {
+  const [users,        setUsers]        = useState([]);
+  const [usersLoading, setUsersLoading] = useState(true);
+  const [usersError,   setUsersError]   = useState(null);
+
+  const [selectedUser,   setSelectedUser]   = useState(null);
+  const [loans,          setLoans]          = useState([]);
+  const [loansLoading,   setLoansLoading]   = useState(false);
+  const [loansError,     setLoansError]     = useState(null);
+
+  const [selectedLoanId, setSelectedLoanId] = useState(null);
+
+  // Cargar usuarios al montar
+  useEffect(() => {
+    setUsersLoading(true);
+    setUsersError(null);
+    API.get('/loans/catalog/users')
+      .then(({ data }) => setUsers(data))
+      .catch(err => setUsersError(err.response?.data?.error || 'Error al cargar titulares'))
+      .finally(() => setUsersLoading(false));
+  }, []);
+
+  // Cargar préstamos al seleccionar usuario
+  function handleSelectUser(nombre) {
+    setSelectedUser(nombre);
+    setSelectedLoanId(null);
+    setLoans([]);
+    setLoansLoading(true);
+    setLoansError(null);
+    API.get('/loans/catalog/by-user', { params: { nombre } })
+      .then(({ data }) => setLoans(data))
+      .catch(err => setLoansError(err.response?.data?.error || 'Error al cargar préstamos'))
+      .finally(() => setLoansLoading(false));
+  }
+
+  function handleSelectLoan(loanId) {
+    setSelectedLoanId(loanId);
+  }
+
+  function handleBackFromAmortization() {
+    setSelectedLoanId(null);
+  }
+
+  return (
+    <div className="flex h-full overflow-hidden">
+
+      {/* ── Panel izquierdo: usuarios ─────────────────────────────────────── */}
+      <aside className="w-64 flex-shrink-0 border-r border-surface-border bg-surface-card flex flex-col overflow-hidden">
+        <div className="px-4 py-3 border-b border-surface-border flex items-center gap-2">
+          <History className="w-4 h-4 text-lime-600" />
+          <h1 className="text-sm font-bold text-text-primary">Historial de Préstamos</h1>
+        </div>
+        <UserList
+          users={users}
+          loading={usersLoading}
+          error={usersError}
+          selected={selectedUser}
+          onSelect={handleSelectUser}
+        />
+      </aside>
+
+      {/* ── Área principal ────────────────────────────────────────────────── */}
+      <main className="flex-1 flex overflow-hidden">
+
+        {/* Sin usuario seleccionado */}
+        {!selectedUser && (
+          <div className="flex-1 flex flex-col items-center justify-center text-text-muted p-8 text-center">
+            <div className="w-16 h-16 bg-lime-50 border border-lime-200 rounded-2xl flex items-center justify-center mb-4">
+              <User className="w-8 h-8 text-lime-400" />
+            </div>
+            <p className="font-medium text-text-primary">Selecciona un titular</p>
+            <p className="text-sm mt-1">Elige un titular del panel izquierdo para ver sus préstamos</p>
+          </div>
+        )}
+
+        {/* Usuario seleccionado: lista de préstamos + amortización */}
+        {selectedUser && (
+          <>
+            {/* Lista de préstamos del usuario */}
+            <div className={clsx(
+              'border-r border-surface-border flex flex-col overflow-hidden',
+              selectedLoanId ? 'w-80 flex-shrink-0' : 'flex-1'
+            )}>
+              <LoanList
+                nombre={selectedUser}
+                loans={loans}
+                loading={loansLoading}
+                error={loansError}
+                onSelect={handleSelectLoan}
+                selectedLoanId={selectedLoanId}
+              />
+            </div>
+
+            {/* Amortización del préstamo seleccionado */}
+            {selectedLoanId && (
+              <div className="flex-1 flex flex-col overflow-hidden bg-surface-card">
+                <AmortizationView
+                  key={selectedLoanId}
+                  loanId={selectedLoanId}
+                  onBack={handleBackFromAmortization}
+                />
+              </div>
+            )}
+
+            {/* Placeholder cuando no hay préstamo seleccionado y hay lista */}
+            {!selectedLoanId && loans.length > 0 && !loansLoading && (
+              <div className="hidden" />
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+</file>
+
 <file path="frontend/src/pages/KnowledgeBase.jsx">
 // src/pages/KnowledgeBase.jsx
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -14944,7 +17585,7 @@ export default function LoanNotifications() {
                           </span>}
                     </td>
                     <td className="px-5 py-3 text-right text-text-muted text-xs">
-                      {new Date(entry.sent_at).toLocaleString('es-MX', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit' })}
+                      {new Date(entry.sent_at.replace(' ', 'T') + 'Z').toLocaleString('es-MX', { day:'2-digit', month:'short', hour:'2-digit', minute:'2-digit', timeZone:'America/Hermosillo' })}
                     </td>
                   </tr>
                 ))}
@@ -16894,6 +19535,9 @@ import Prestamos from './pages/Prestamos';
 import KnowledgeBase from './pages/KnowledgeBase';
 import PromptIA from './pages/PromptIA';
 import LoanNotifications from './pages/LoanNotifications';
+import AccountState from './pages/AccountState';
+import HistorialPrestamos from './pages/HistorialPrestamos';
+import AuditoriaPrestamos from './pages/AuditoriaPrestamos';
 
 function RequireAuth({ children }) {
   const { user, loading } = useAuth();
@@ -16985,6 +19629,18 @@ export default function App() {
 
               <Route path="loan-notifications" element={
                 <RequireScreen screenKey="loan-notifications"><LoanNotifications /></RequireScreen>
+              } />
+
+              <Route path="account-state" element={
+                <RequireScreen screenKey="account-state"><AccountState /></RequireScreen>
+              } />
+
+              <Route path="historial-prestamos" element={
+                <RequireScreen screenKey="historial-prestamos"><HistorialPrestamos /></RequireScreen>
+              } />
+
+              <Route path="auditoria-prestamos" element={
+                <RequireScreen screenKey="historial-prestamos"><AuditoriaPrestamos /></RequireScreen>
               } />
             </Route>
 
@@ -17174,6 +19830,181 @@ module.exports = {
 };
 </file>
 
+<file path="scripts/clean_lid_contacts.js">
+#!/usr/bin/env node
+/**
+ * clean_lid_contacts.js
+ *
+ * Identifica y limpia contactos cuyo campo "phone" contiene un LID
+ * de WhatsApp (identificador interno) en lugar de un número real.
+ *
+ * Un LID se detecta cuando:
+ *   - El número tiene más de 15 dígitos (viola E.164 / ITU-T)
+ *
+ * IMPORTANTE: contacts.phone es UNIQUE NOT NULL → no se puede poner NULL.
+ * Los registros afectados se marcan con el prefijo "LID_" seguido de su id
+ * (ej: "LID_42") para que sean identificables y no rompan la restricción.
+ *
+ * Uso:
+ *   node scripts/clean_lid_contacts.js          ← solo muestra (dry-run)
+ *   node scripts/clean_lid_contacts.js --fix     ← aplica la limpieza
+ */
+
+'use strict';
+
+const initSqlJs = require('sql.js');
+const fs        = require('fs');
+const path      = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
+
+const DB_PATH = process.env.DB_PATH
+  || path.resolve(__dirname, '../data/database.db');
+
+const DRY_RUN = !process.argv.includes('--fix');
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+function onlyDigits(str) {
+  return (str || '').replace(/[^0-9]/g, '');
+}
+
+function isLid(phone) {
+  return onlyDigits(phone).length > 15;
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
+
+(async () => {
+  if (!fs.existsSync(DB_PATH)) {
+    console.error(`❌ No se encontró la BD en: ${DB_PATH}`);
+    process.exit(1);
+  }
+
+  const SQL = await initSqlJs();
+  const db  = new SQL.Database(fs.readFileSync(DB_PATH));
+
+  // ── 1. SELECT: identificar afectados ──────────────────────────────────────
+
+  const query = db.prepare(`
+    SELECT
+      c.id,
+      c.phone,
+      c.name,
+      c.created_at,
+      COUNT(conv.id) AS conversations_count
+    FROM contacts c
+    LEFT JOIN conversations conv ON conv.contact_id = c.id
+    WHERE length(replace(replace(c.phone, '+', ''), ' ', '')) > 15
+    GROUP BY c.id
+    ORDER BY c.id
+  `);
+
+  const affected = [];
+  while (query.step()) {
+    const cols = query.getColumnNames();
+    const vals = query.get();
+    const row  = {};
+    cols.forEach((col, i) => row[col] = vals[i]);
+    affected.push(row);
+  }
+  query.free();
+
+  // ── 2. Reporte ────────────────────────────────────────────────────────────
+
+  console.log('\n════════════════════════════════════════════════════════');
+  console.log('  REPORTE: Contactos con LID de WhatsApp como teléfono');
+  console.log('════════════════════════════════════════════════════════\n');
+
+  if (affected.length === 0) {
+    console.log('✅ No se encontraron contactos con LID almacenado como teléfono.');
+    console.log('   La base de datos está limpia.\n');
+    db.close();
+    return;
+  }
+
+  console.log(`📊 Total de registros afectados: ${affected.length}\n`);
+  console.log('─────────────────────────────────────────────────────────');
+  console.log(
+    ' ID'.padEnd(6) +
+    ' PHONE (LID)'.padEnd(22) +
+    ' NOMBRE'.padEnd(25) +
+    ' CONVS'.padEnd(7) +
+    ' CREADO'
+  );
+  console.log('─────────────────────────────────────────────────────────');
+
+  for (const row of affected) {
+    console.log(
+      String(row.id).padEnd(6) +
+      String(row.phone).padEnd(22) +
+      String(row.name || '(sin nombre)').substring(0, 24).padEnd(25) +
+      String(row.conversations_count).padEnd(7) +
+      String(row.created_at || '')
+    );
+  }
+
+  console.log('─────────────────────────────────────────────────────────');
+
+  const withConvs = affected.filter(r => r.conversations_count > 0);
+  if (withConvs.length > 0) {
+    console.log(`\n⚠️  ${withConvs.length} de estos contactos tienen conversaciones asociadas.`);
+    console.log('   Sus conversaciones se conservarán — solo se limpia el teléfono.\n');
+  }
+
+  // ── 3. Dry-run info o ejecución ───────────────────────────────────────────
+
+  if (DRY_RUN) {
+    console.log('\n🔍 MODO DRY-RUN — no se realizó ningún cambio.');
+    console.log('   Para aplicar la limpieza ejecuta:');
+    console.log('   node scripts/clean_lid_contacts.js --fix\n');
+    db.close();
+    return;
+  }
+
+  // ── 4. UPDATE: marcar phone como "LID_<id>" ───────────────────────────────
+
+  console.log('\n🔧 Aplicando limpieza...\n');
+
+  let updated = 0;
+  let errors  = 0;
+
+  for (const row of affected) {
+    const placeholder = `LID_${row.id}`;
+    try {
+      db.run(
+        `UPDATE contacts SET phone = ?, updated_at = datetime('now') WHERE id = ?`,
+        [placeholder, row.id]
+      );
+      console.log(`  ✅ id=${row.id}  ${row.phone}  →  "${placeholder}"`);
+      updated++;
+    } catch (err) {
+      console.error(`  ❌ id=${row.id}  Error: ${err.message}`);
+      errors++;
+    }
+  }
+
+  // ── 5. Persistir en disco ─────────────────────────────────────────────────
+
+  if (updated > 0) {
+    const data = db.export();
+    fs.writeFileSync(DB_PATH, Buffer.from(data));
+    console.log(`\n💾 BD guardada en: ${DB_PATH}`);
+  }
+
+  db.close();
+
+  // ── 6. Resumen final ──────────────────────────────────────────────────────
+
+  console.log('\n════════════════════════════════════════════════════════');
+  console.log(`  Actualizados: ${updated}   Errores: ${errors}`);
+  console.log('════════════════════════════════════════════════════════');
+  console.log('\n📝 Los registros marcados como "LID_<id>" se resolverán');
+  console.log('   automáticamente cuando ese contacto vuelva a escribir,');
+  console.log('   ya que el fix en whatsappClient.js los gestionará\n');
+  console.log('   correctamente a partir de ahora.\n');
+})();
+</file>
+
 <file path=".gitignore">
 node_modules/
 .env
@@ -17218,6 +20049,7 @@ services:
       - ADMIN_EMAIL=${ADMIN_EMAIL}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - TZ=America/Hermosillo
   frontend:
     build:
       context: ./frontend

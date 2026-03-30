@@ -262,6 +262,8 @@ export default function Conversations() {
   // Estado del modal de borrado
   const [deleteTarget,  setDeleteTarget] = useState(null); // conv a borrar
   const [deleting,      setDeleting]     = useState(false);
+  // Lightbox de imagen
+  const [lightboxSrc,   setLightboxSrc]  = useState(null);
 
   const endRef    = useRef(null);
   const isAdmin   = user?.role === 'admin';

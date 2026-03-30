@@ -205,7 +205,7 @@ router.post('/conversations/:id/messages', authMiddleware, async (req, res) => {
   if (!conv) return res.status(404).json({ error: 'No encontrada' });
   if (!canAccessConversation(conv, req.user))
     return res.status(403).json({ error: 'Sin acceso a esta conversación' });
-  await waSend(conv.phone, content);
+  await waSend(conv.phone, content, true); // skipSave=true: la API guarda como 'agent' abajo
   const msg = saveMessage({ conversationId: conv.id, senderType: 'agent', senderId: req.user.id, content });
   req.io?.emit('message:new', { conversationId: conv.id, message: msg });
   res.json(msg);

@@ -598,6 +598,11 @@ export default function Conversations() {
           deleting={deleting}
         />
       )}
+
+      {/* ── Lightbox de imagen ── */}
+      {lightboxSrc && (
+        <ImageLightbox src={lightboxSrc} onClose={() => setLightboxSrc(null)} />
+      )}
     </div>
   );
 }

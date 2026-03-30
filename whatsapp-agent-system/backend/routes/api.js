@@ -7,7 +7,6 @@ const router  = express.Router();
 
 const { db }                                       = require('../models/database');
 const { getAllConfig, setConfig, updateMultipleConfig, saveIcon, getConfig } = require('../services/configService');
-const { getAgentDisplayName }                      = require('../services/conversationService');
 const { generateToken, authMiddleware, adminOnly } = require('../middleware/auth');
 const upload                                       = require('../middleware/upload');
 const { invalidateFAQCache }                       = require('../services/whatsappClient');

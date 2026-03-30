@@ -129,6 +129,9 @@ function canAccessConversation(conv, user) {
   // De su departamento (si tiene uno)
   if (user.department_id && conv.department_id === user.department_id) return true;
 
+  // En espera sin departamento asignado → cualquier agente puede verla y tomarla
+  if (conv.status === 'waiting' && !conv.department_id) return true;
+
   return false;
 }
 

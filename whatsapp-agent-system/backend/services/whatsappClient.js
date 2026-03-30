@@ -769,12 +769,14 @@ async function sendMessage(phone, text, skipSave = false) {
     console.error(`❌ Todos los formatos fallaron: ${clean}`);
     return false;
   }
-  // Persistir el mensaje enviado en la conversación para que aparezca en el dashboard
-  try {
-    const conv = getOrCreateConversation(clean, clean);
-    saveMessage({ conversationId: conv.id, senderType: 'bot', content: text });
-  } catch(e) {
-    console.warn('⚠️  No se pudo guardar mensaje saliente en BD:', e.message);
+  // Persistir solo si el llamador no lo hace por su cuenta (ej. cumpleaños, notificaciones)
+  if (!skipSave) {
+    try {
+      const conv = getOrCreateConversation(clean, clean);
+      saveMessage({ conversationId: conv.id, senderType: 'bot', content: text });
+    } catch(e) {
+      console.warn('⚠️  No se pudo guardar mensaje saliente en BD:', e.message);
+    }
   }
   return true;
 }

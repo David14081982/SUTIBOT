@@ -87,7 +87,7 @@ function MsgBubble({ msg }) {
         )}
         <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
         <p className="text-text-muted text-xs mt-1 text-right">
-          {new Date(msg.timestamp).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}
+          {new Date(typeof msg.timestamp === 'string' && !msg.timestamp.includes('T') ? msg.timestamp.replace(' ', 'T') + 'Z' : msg.timestamp).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Hermosillo' })}
         </p>
       </div>
     </div>

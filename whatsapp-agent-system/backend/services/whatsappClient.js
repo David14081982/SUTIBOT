@@ -744,7 +744,8 @@ async function sendFAQMedia(jid, filePath, mediaType, caption) {
   }
 }
 
-async function sendMessage(phone, text) {
+// skipSave=true cuando el llamador (ej. API de agente) ya persiste el mensaje por su cuenta
+async function sendMessage(phone, text, skipSave = false) {
   if (!phone) return false;
   const clean = String(phone).replace(/[^0-9]/g, '');
   let sent = false;

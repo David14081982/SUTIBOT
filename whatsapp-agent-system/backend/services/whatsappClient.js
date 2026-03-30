@@ -453,11 +453,35 @@ async function handleIncomingMessage(msg) {
   if (!text.trim() && !isImage) return;
   console.log(`📩 ${pushName}: ${isImage ? `[Imagen]${text ? ` "${text}"` : ''}` : text}`);
 
-  const conv           = getOrCreateConversation(phone, pushName);
+  const conv = getOrCreateConversation(phone, pushName);
   // Actualizar JID real del contacto
   try { db.prepare("UPDATE contacts SET jid=? WHERE phone=?").run(originalJid, phone); } catch(e) {}
-  const displayContent = isAudio ? `🎤 [Audio]: ${text}` : isImage ? `🖼️ [Imagen]${text ? `: ${text}` : ''}` : text;
-  const savedMsg       = saveMessage({ conversationId: conv.id, senderType: 'user', content: displayContent });
+
+  // ── Persistir imagen recibida en disco ──────────────────────────────────────
+  let _imageUrl = null;
+  if (isImage && mediaBuffer) {
+    try {
+      const _ext      = mediaMime.includes('png') ? 'png'
+                      : mediaMime.includes('webp') ? 'webp'
+                      : mediaMime.includes('gif')  ? 'gif'
+                      : 'jpg';
+      const _filename = `wa_${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${_ext}`;
+      fs.writeFileSync(path.join('./data/uploads', _filename), mediaBuffer);
+      _imageUrl = `/api/uploads/${_filename}`;
+      console.log(`🖼️  Imagen guardada: ${_filename}`);
+    } catch(_e) { console.warn('⚠️  No se pudo guardar imagen recibida:', _e.message); }
+  }
+
+  const displayContent = isAudio ? `🎤 [Audio]: ${text}`
+                       : isImage ? (text || '🖼️ Imagen')
+                       : text;
+  const savedMsg = saveMessage({
+    conversationId: conv.id,
+    senderType:     'user',
+    content:        displayContent,
+    media_url:      _imageUrl,
+    media_type:     _imageUrl ? 'image' : null,
+  });
   emit('message:new', { conversationId: conv.id, message: savedMsg, conversation: conv });
 
   // Agente tiene la conversación activa — bot no interfiere

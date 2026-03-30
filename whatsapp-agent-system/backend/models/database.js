@@ -217,6 +217,8 @@ async function initializeDatabase() {
   try { _db.exec(`CREATE TABLE IF NOT EXISTS system_config (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')))`); } catch(e) {}
   try { _db.exec(`ALTER TABLE birthday_contacts ADD COLUMN position TEXT`); } catch(e) {}
   try { _db.exec(`ALTER TABLE users ADD COLUMN see_all_conversations INTEGER NOT NULL DEFAULT 0`); } catch(e) {}
+  try { _db.exec(`ALTER TABLE messages ADD COLUMN media_url  TEXT`); } catch(e) {}
+  try { _db.exec(`ALTER TABLE messages ADD COLUMN media_type TEXT`); } catch(e) {}
 
   try {
     _db.exec(`

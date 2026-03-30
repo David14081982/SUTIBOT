@@ -28,8 +28,8 @@ function ConvItem({ conv, selected, onClick }) {
     const raw = conv.last_message_time;
     const d = new Date(raw.includes('T') ? raw : raw.replace(' ', 'T') + 'Z');
     if (isNaN(d.getTime())) return '';
-    if (isToday(d)) return format(d, 'HH:mm');
-    return format(d, 'EEE HH:mm', { locale: es }).replace(/\./g, '');
+    if (isToday(d)) return d.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Hermosillo' });
+    return d.toLocaleDateString('es-MX', { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'America/Hermosillo' }).replace(/\./g, '');
   })();
   return (
     <button onClick={onClick}

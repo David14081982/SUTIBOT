@@ -387,8 +387,8 @@ async function handleIncomingMessage(msg) {
     if (mapped) {
       phone = mapped;
     } else {
-      // 2. Fallback: buscar en BD por jid
-      const existing = db.prepare('SELECT phone FROM contacts WHERE jid=?').get(remoteJid);
+      // 2. Fallback: buscar en BD por columna lid (jid almacena @s.whatsapp.net, no @lid)
+      const existing = db.prepare('SELECT phone FROM contacts WHERE lid=?').get(remoteJid);
       if (existing?.phone) {
         phone = existing.phone;
       } else {

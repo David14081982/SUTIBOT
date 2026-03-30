@@ -18,44 +18,29 @@ const STATUS = {
   resolved: { label: 'Resuelta',  dot: 'bg-gray-300',   pill: 'bg-gray-50 text-gray-500 border-gray-200' },
 };
 
-// ─── Imagen autenticada (fetch con token → blob URL) ─────────────────────────
+// ─── Imagen autenticada via ?token= en la URL ────────────────────────────────
+// Más simple y fiable que blob URLs: el backend acepta el token como query param.
+const API_BASE = (process.env.REACT_APP_API_URL || 'http://187.124.231.196:3001/api')
+  .replace(/\/api\/?$/, '');
+
 function AuthImage({ src, onExpand }) {
-  const [objectUrl, setObjectUrl] = useState(null);
-  const [loading,   setLoading]   = useState(true);
-  const refUrl = useRef(null);
+  const [error, setError] = useState(false);
+  const token = localStorage.getItem('token');
 
-  useEffect(() => {
-    if (!src) { setLoading(false); return; }
-    let cancelled = false;
-    const apiPath = src.startsWith('/api/') ? src.slice(5) : src;
-    API.get(apiPath, { responseType: 'blob' })
-      .then(res => {
-        if (cancelled) return;
-        const url = URL.createObjectURL(res.data);
-        refUrl.current = url;
-        setObjectUrl(url);
-        setLoading(false);
-      })
-      .catch(() => { if (!cancelled) setLoading(false); });
-    return () => {
-      cancelled = true;
-      if (refUrl.current) { URL.revokeObjectURL(refUrl.current); refUrl.current = null; }
-    };
-  }, [src]);
-
-  if (loading) return (
-    <div className="animate-pulse bg-gray-200/70 rounded-xl w-48 h-32" />
-  );
-  if (!objectUrl) return (
+  if (!src || !token || error) return (
     <div className="bg-gray-100 rounded-xl w-48 h-24 flex items-center justify-center border border-gray-200">
       <span className="text-gray-400 text-xs">Sin imagen</span>
     </div>
   );
+
+  const imgUrl = `${API_BASE}${src}?token=${encodeURIComponent(token)}`;
+
   return (
     <img
-      src={objectUrl}
+      src={imgUrl}
       alt="Imagen"
-      onClick={() => onExpand && onExpand(objectUrl)}
+      onError={() => setError(true)}
+      onClick={() => onExpand && onExpand(imgUrl)}
       className="max-w-[220px] max-h-64 object-cover rounded-xl cursor-zoom-in hover:opacity-90 transition-opacity shadow-sm border border-gray-100"
     />
   );

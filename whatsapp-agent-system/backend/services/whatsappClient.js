@@ -387,8 +387,8 @@ async function handleIncomingMessage(msg) {
       if (existing?.phone) {
         phone = existing.phone;
       } else {
-        // 3. LID no resuelto → no guardar el ID interno como teléfono
-        console.warn(`⚠️  @lid no resuelto: ${remoteJid} — mensaje descartado hasta obtener teléfono real`);
+        // 3. LID no resuelto → encolar y esperar que contacts.upsert/update lo resuelva
+        _enqueueLidMessage(remoteJid, msg);
         return;
       }
     }

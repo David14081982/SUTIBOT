@@ -53,6 +53,29 @@ function markProcessed(id) {
 // ─── Mapa en memoria: JID @lid completo → teléfono real ──────────────────────
 const _lidPhoneMap = new Map();
 
+// ─── Cola de mensajes pendientes por LID no resuelto ─────────────────────────
+// { lidJid → [ { msg, ts } ] }  — expiran tras 10 min
+const _lidPendingQueue = new Map();
+const LID_QUEUE_TTL_MS = 10 * 60 * 1000;
+
+function _enqueueLidMessage(lidJid, msg) {
+  if (!_lidPendingQueue.has(lidJid)) _lidPendingQueue.set(lidJid, []);
+  _lidPendingQueue.get(lidJid).push({ msg, ts: Date.now() });
+  console.log(`🕐 @lid pendiente encolado: ${lidJid} (${_lidPendingQueue.get(lidJid).length} en cola)`);
+}
+
+async function _flushLidQueue(lidJid, phone) {
+  const queue = _lidPendingQueue.get(lidJid);
+  if (!queue || queue.length === 0) return;
+  _lidPendingQueue.delete(lidJid);
+  const now = Date.now();
+  const valid = queue.filter(({ ts }) => (now - ts) < LID_QUEUE_TTL_MS);
+  console.log(`▶️  Procesando ${valid.length} mensaje(s) encolado(s) de @lid ${lidJid} → ${phone}`);
+  for (const { msg } of valid) {
+    try { await handleIncomingMessage(msg); } catch(e) { console.error('❌ Error flush lid queue:', e.message); }
+  }
+}
+
 function setIO(io) {
   ioInstance = io;
   io.on('connection', (socket) => {

@@ -219,8 +219,9 @@ function getConversationsByStatus(status, userRole = 'admin', userDepartmentId =
   `).all(...params);
 }
 
-function saveMessage({ conversationId, senderType, senderId = null, content }) {
-  db.prepare(`INSERT INTO messages (conversation_id,sender_type,sender_id,content) VALUES (?,?,?,?)`).run(conversationId, senderType, senderId, content);
+function saveMessage({ conversationId, senderType, senderId = null, content, media_url = null, media_type = null }) {
+  db.prepare(`INSERT INTO messages (conversation_id,sender_type,sender_id,content,media_url,media_type) VALUES (?,?,?,?,?,?)`)
+    .run(conversationId, senderType, senderId, content, media_url, media_type);
   const msg = db.prepare(`SELECT * FROM messages WHERE conversation_id=? AND sender_type=? ORDER BY id DESC LIMIT 1`).get(conversationId, senderType);
   if (senderType === 'bot')        db.prepare("UPDATE conversations SET bot_messages=bot_messages+1,updated_at=datetime('now') WHERE id=?").run(conversationId);
   else if (senderType === 'agent') db.prepare("UPDATE conversations SET agent_messages=agent_messages+1,updated_at=datetime('now') WHERE id=?").run(conversationId);

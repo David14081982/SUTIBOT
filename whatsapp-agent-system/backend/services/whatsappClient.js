@@ -346,8 +346,27 @@ async function handleIncomingMessage(msg) {
   if (!phone) return;
 
   if (remoteJid.endsWith('@lid')) {
-    const existing = db.prepare('SELECT phone FROM contacts WHERE jid=?').get(remoteJid);
-    if (existing) phone = existing.phone;
+    // 1. Consultar primero el mapa en memoria (contacts.upsert lo llena)
+    const mapped = _lidPhoneMap.get(remoteJid);
+    if (mapped) {
+      phone = mapped;
+    } else {
+      // 2. Fallback: buscar en BD por jid
+      const existing = db.prepare('SELECT phone FROM contacts WHERE jid=?').get(remoteJid);
+      if (existing?.phone) {
+        phone = existing.phone;
+      } else {
+        // 3. LID no resuelto → no guardar el ID interno como teléfono
+        console.warn(`⚠️  @lid no resuelto: ${remoteJid} — mensaje descartado hasta obtener teléfono real`);
+        return;
+      }
+    }
+  }
+
+  // Validación E.164: un número real no supera 15 dígitos (ITU-T)
+  if (phone.replace(/[^0-9]/g, '').length > 15) {
+    console.warn(`⚠️  Número inválido (probable LID numérico): "${phone}" — descartado`);
+    return;
   }
   const pushName = msg.pushName || phone;
   // Guardar JID original para poder responder correctamente

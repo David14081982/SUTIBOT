@@ -138,7 +138,14 @@ router.post('/whatsapp/logout', authMiddleware, adminOnly, async (_req, res) => 
 });
 
 // ─── ARCHIVOS ESTÁTICOS (servir uploads) ─────────────────────────────────────
-router.get('/uploads/:filename', authMiddleware, (req, res) => {
+// Acepta token como query param (?token=xxx) para que <img src="..."> funcione
+// sin necesidad de blob URLs en el frontend.
+router.get('/uploads/:filename', (req, res, next) => {
+  if (req.query.token && !req.headers['authorization']) {
+    req.headers['authorization'] = `Bearer ${req.query.token}`;
+  }
+  next();
+}, authMiddleware, (req, res) => {
   const filename = path.basename(req.params.filename);
   if (!filename || filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
     return res.status(400).json({ error: 'Nombre de archivo inválido' });

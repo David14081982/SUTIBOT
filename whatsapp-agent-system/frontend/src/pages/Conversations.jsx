@@ -135,10 +135,13 @@ function ConvItem({ conv, selected, onClick }) {
 }
 
 // ─── Burbuja de mensaje ────────────────────────────────────────────────────────
-function MsgBubble({ msg }) {
-  const isUser  = msg.sender_type === 'user';
-  const isBot   = msg.sender_type === 'bot';
-  const isAgent = msg.sender_type === 'agent';
+function MsgBubble({ msg, onImageClick }) {
+  const isUser   = msg.sender_type === 'user';
+  const isBot    = msg.sender_type === 'bot';
+  const isAgent  = msg.sender_type === 'agent';
+  const hasImage = msg.media_url && msg.media_type === 'image';
+  // Ocultar el texto placeholder cuando ya hay imagen y no hay caption real
+  const showText = msg.content && msg.content !== '🖼️ Imagen';
   return (
     <div className={clsx('flex mb-3', isUser ? 'justify-start' : 'justify-end')}>
       {isUser && (
@@ -157,7 +160,14 @@ function MsgBubble({ msg }) {
             {isBot ? '🤖 Bot' : `👤 ${msg.agent_name || 'Agente'}`}
           </p>
         )}
-        <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+        {hasImage && (
+          <div className="mb-1.5">
+            <AuthImage src={msg.media_url} onExpand={onImageClick} />
+          </div>
+        )}
+        {showText && (
+          <p className="whitespace-pre-wrap leading-relaxed">{msg.content}</p>
+        )}
         <p className="text-text-muted text-xs mt-1 text-right">
           {new Date(typeof msg.timestamp === 'string' && !msg.timestamp.includes('T') ? msg.timestamp.replace(' ', 'T') + 'Z' : msg.timestamp).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Hermosillo' })}
         </p>

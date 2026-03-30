@@ -797,7 +797,8 @@ async function sendMessage(phone, text, skipSave = false) {
   if (!skipSave) {
     try {
       const conv = getOrCreateConversation(clean, clean);
-      saveMessage({ conversationId: conv.id, senderType: 'bot', content: text });
+      const savedMsg = saveMessage({ conversationId: conv.id, senderType: 'bot', content: text });
+      emit('message:new', { conversationId: conv.id, message: savedMsg, conversation: conv });
     } catch(e) {
       console.warn('⚠️  No se pudo guardar mensaje saliente en BD:', e.message);
     }

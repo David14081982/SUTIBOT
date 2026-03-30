@@ -18,13 +18,18 @@ require('./services/loanNotificationService');
 const app    = express();
 const server = http.createServer(app);
 
-const FRONTEND_URL = process.env.FRONTEND_URL || 'http://187.124.231.196:3000';
-const PORT         = process.env.PORT || 3001;
+const PORT = process.env.PORT || 3001;
+
+// Soporta múltiples orígenes separados por coma: FRONTEND_URL=http://a.com,http://b.com
+const _frontendOrigins = (process.env.FRONTEND_URL || 'http://187.124.231.196:3000')
+  .split(',').map(o => o.trim()).filter(Boolean);
+const FRONTEND_URL   = _frontendOrigins[0]; // para logs
+const corsOrigin     = _frontendOrigins.length === 1 ? _frontendOrigins[0] : _frontendOrigins;
 
 // ─── SOCKET.IO ───────────────────────────────────────────────────────────────
 const io = new Server(server, {
   cors: {
-    origin: FRONTEND_URL,
+    origin: corsOrigin,
     credentials: true,
   },
   pingTimeout: 60000,

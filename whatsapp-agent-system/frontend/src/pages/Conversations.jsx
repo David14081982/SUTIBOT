@@ -18,6 +18,78 @@ const STATUS = {
   resolved: { label: 'Resuelta',  dot: 'bg-gray-300',   pill: 'bg-gray-50 text-gray-500 border-gray-200' },
 };
 
+// ─── Imagen autenticada (fetch con token → blob URL) ─────────────────────────
+function AuthImage({ src, onExpand }) {
+  const [objectUrl, setObjectUrl] = useState(null);
+  const [loading,   setLoading]   = useState(true);
+  const refUrl = useRef(null);
+
+  useEffect(() => {
+    if (!src) { setLoading(false); return; }
+    let cancelled = false;
+    const apiPath = src.startsWith('/api/') ? src.slice(5) : src;
+    API.get(apiPath, { responseType: 'blob' })
+      .then(res => {
+        if (cancelled) return;
+        const url = URL.createObjectURL(res.data);
+        refUrl.current = url;
+        setObjectUrl(url);
+        setLoading(false);
+      })
+      .catch(() => { if (!cancelled) setLoading(false); });
+    return () => {
+      cancelled = true;
+      if (refUrl.current) { URL.revokeObjectURL(refUrl.current); refUrl.current = null; }
+    };
+  }, [src]);
+
+  if (loading) return (
+    <div className="animate-pulse bg-gray-200/70 rounded-xl w-48 h-32" />
+  );
+  if (!objectUrl) return (
+    <div className="bg-gray-100 rounded-xl w-48 h-24 flex items-center justify-center border border-gray-200">
+      <span className="text-gray-400 text-xs">Sin imagen</span>
+    </div>
+  );
+  return (
+    <img
+      src={objectUrl}
+      alt="Imagen"
+      onClick={() => onExpand && onExpand(objectUrl)}
+      className="max-w-[220px] max-h-64 object-cover rounded-xl cursor-zoom-in hover:opacity-90 transition-opacity shadow-sm border border-gray-100"
+    />
+  );
+}
+
+// ─── Lightbox ─────────────────────────────────────────────────────────────────
+function ImageLightbox({ src, onClose }) {
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <button
+        onClick={onClose}
+        className="absolute top-5 right-5 w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
+      >
+        <X className="w-5 h-5 text-white" />
+      </button>
+      <img
+        src={src}
+        alt="Imagen ampliada"
+        onClick={e => e.stopPropagation()}
+        className="max-w-[92vw] max-h-[92vh] object-contain rounded-xl shadow-2xl"
+      />
+    </div>
+  );
+}
+
 // ─── Item de conversación en la lista ─────────────────────────────────────────
 function ConvItem({ conv, selected, onClick }) {
   const s = STATUS[conv.status] || STATUS.bot;

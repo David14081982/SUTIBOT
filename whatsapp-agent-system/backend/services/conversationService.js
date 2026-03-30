@@ -188,10 +188,19 @@ function getConversationsByStatus(status, userRole = 'admin', userDepartmentId =
 
   if (userRole !== 'admin' && !seeAll) {
     if (userDepartmentId && userId) {
-      where  += ' AND (c.assigned_to=? OR c.department_id=?)';
+      // Para 'waiting' sin departamento: visible a cualquier agente (sin home dept)
+      if (status === 'waiting') {
+        where  += ' AND (c.assigned_to=? OR c.department_id=? OR c.department_id IS NULL)';
+      } else {
+        where  += ' AND (c.assigned_to=? OR c.department_id=?)';
+      }
       params.push(userId, userDepartmentId);
     } else if (userId) {
-      where  += ' AND c.assigned_to=?';
+      if (status === 'waiting') {
+        where  += ' AND (c.assigned_to=? OR c.department_id IS NULL)';
+      } else {
+        where  += ' AND c.assigned_to=?';
+      }
       params.push(userId);
     }
   }

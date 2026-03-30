@@ -281,21 +281,29 @@ async function connectWhatsApp() {
     // cuando llegan nuevos contactos). Cada objeto puede tener:
     //   c.id  = "5216xxxxxxxxx@s.whatsapp.net"  (teléfono real)
     //   c.lid = "xxxxxxxxxxx@lid"                (ID interno de WhatsApp)
-    sock.ev.on('contacts.upsert', (contacts) => {
-      for (const c of contacts) {
-        if (
-          c.id  && c.id.endsWith('@s.whatsapp.net') &&
-          c.lid && c.lid.endsWith('@lid')
-        ) {
-          const realPhone = c.id.replace('@s.whatsapp.net', '').replace(/[^0-9]/g, '');
-          if (!realPhone) continue;
-          _lidPhoneMap.set(c.lid, realPhone);
-          // Persistir en BD para sobrevivir reinicios
-          try {
-            db.prepare("UPDATE contacts SET lid=? WHERE phone=?").run(c.lid, realPhone);
-          } catch(e) { /* columna puede no existir aún en BD vieja */ }
-        }
+    const _mapLidContact = (c) => {
+      if (
+        c.id  && c.id.endsWith('@s.whatsapp.net') &&
+        c.lid && c.lid.endsWith('@lid')
+      ) {
+        const realPhone = c.id.replace('@s.whatsapp.net', '').replace(/[^0-9]/g, '');
+        if (!realPhone) return;
+        _lidPhoneMap.set(c.lid, realPhone);
+        // Persistir en BD para sobrevivir reinicios
+        try {
+          db.prepare("UPDATE contacts SET lid=? WHERE phone=?").run(c.lid, realPhone);
+        } catch(e) { /* columna puede no existir aún en BD vieja */ }
+        // Procesar mensajes que llegaron antes de resolver el LID
+        if (_lidPendingQueue.has(c.lid)) _flushLidQueue(c.lid, realPhone);
       }
+    };
+
+    sock.ev.on('contacts.upsert', (contacts) => {
+      for (const c of contacts) _mapLidContact(c);
+    });
+
+    sock.ev.on('contacts.update', (contacts) => {
+      for (const c of contacts) _mapLidContact(c);
     });
 
     sock.ev.on('connection.update', async (update) => {

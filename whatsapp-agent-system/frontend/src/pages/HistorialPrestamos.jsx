@@ -959,7 +959,7 @@ export default function HistorialPrestamos() {
     setLoans([]);
     setLoansLoading(true);
     setLoansError(null);
-    API.get('/loans/catalog/by-user', { params: { numero_control: user.numero_control } })
+    API.get('/loans/catalog/by-user', { params: { folio: user.folio } })
       .then(({ data }) => setLoans(data))
       .catch(err => setLoansError(err.response?.data?.error || 'Error al cargar préstamos'))
       .finally(() => setLoansLoading(false));

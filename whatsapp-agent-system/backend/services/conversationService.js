@@ -167,6 +167,7 @@ function getAllConversations(userRole = 'admin', userDepartmentId = null, seeAll
   return db.prepare(`
     SELECT c.*, ct.phone, ct.name as contact_name,
            u.name as agent_name, d.name as department_name, d.color as department_color,
+           (ct.jid LIKE '%@lid%' AND (ct.lid IS NULL OR ct.lid = '')) as is_unresolved_lid,
            (SELECT content FROM messages WHERE conversation_id=c.id ORDER BY timestamp DESC LIMIT 1) as last_message,
            (SELECT timestamp FROM messages WHERE conversation_id=c.id ORDER BY timestamp DESC LIMIT 1) as last_message_time
     FROM conversations c
@@ -208,6 +209,7 @@ function getConversationsByStatus(status, userRole = 'admin', userDepartmentId =
   return db.prepare(`
     SELECT c.*, ct.phone, ct.name as contact_name,
            u.name as agent_name, d.name as department_name, d.color as department_color,
+           (ct.jid LIKE '%@lid%' AND (ct.lid IS NULL OR ct.lid = '')) as is_unresolved_lid,
            (SELECT content FROM messages WHERE conversation_id=c.id ORDER BY timestamp DESC LIMIT 1) as last_message,
            (SELECT timestamp FROM messages WHERE conversation_id=c.id ORDER BY timestamp DESC LIMIT 1) as last_message_time
     FROM conversations c

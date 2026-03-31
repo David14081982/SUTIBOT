@@ -311,7 +311,7 @@ async function rerankChunks(question, chunks, ai) {
 
 // ─── GATE DE RELEVANCIA ───────────────────────────────────────────────────────
 async function validateRelevance(question, context, ai) {
-  const contextPreview = context.slice(0, 1200);
+  const contextPreview = context.slice(0, 7000);
   try {
     const call = ai.chat.completions.create({
       model: 'gpt-4o-mini', max_tokens: 5, temperature: 0,

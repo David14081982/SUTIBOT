@@ -752,9 +752,9 @@ router.get('/loans/catalog/users', authMiddleware, adminOnly, async (_req, res) 
     const loans = await getLoanDataFromSheets();
     const userMap = new Map();
     for (const loan of loans) {
-      const key = loan.numero_control || loan.nombre;
+      const key = loan.folio || loan.nombre;
       if (!userMap.has(key)) {
-        userMap.set(key, { nombre: loan.nombre, numero_control: key, total_prestamos: 0 });
+        userMap.set(key, { nombre: loan.nombre, folio: key, total_prestamos: 0 });
       }
       userMap.get(key).total_prestamos++;
     }

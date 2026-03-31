@@ -5,7 +5,7 @@ import {
   AreaChart, Area, BarChart, Bar, XAxis, YAxis,
   Tooltip, ResponsiveContainer, CartesianGrid, Cell
 } from 'recharts';
-import { MessageSquare, Bot, UserCheck, Clock, TrendingUp, AlertTriangle, Users, RefreshCw } from 'lucide-react';
+import { MessageSquare, Bot, UserCheck, Clock, TrendingUp, AlertTriangle, Users, RefreshCw, Download } from 'lucide-react';
 import clsx from 'clsx';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';

@@ -83,7 +83,7 @@ function UserList({ users, loading, error, selected, onSelect }) {
                 {u.total_prestamos} préstamo{u.total_prestamos !== 1 ? 's' : ''}
               </p>
             </div>
-            {selected === u.numero_control && (
+            {selected === u.folio && (
               <ChevronRight className="w-3.5 h-3.5 text-lime-500 flex-shrink-0" />
             )}
           </button>

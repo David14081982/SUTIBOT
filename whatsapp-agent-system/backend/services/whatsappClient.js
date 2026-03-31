@@ -577,8 +577,8 @@ async function handleIncomingMessage(msg) {
 
   if (botResponse) {
     await sendMessageToJid(remoteJid, botResponse.text);
-    saveMessage({ conversationId: conv.id, senderType: 'bot', content: botResponse.text });
-    emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: botResponse.text } });
+    const botMsg = saveMessage({ conversationId: conv.id, senderType: 'bot', content: botResponse.text });
+    emit('message:new', { conversationId: conv.id, message: botMsg });
 
     // Enviar media adjunta del FAQ si existe
     if (botResponse.media_url && botResponse.media_type) {

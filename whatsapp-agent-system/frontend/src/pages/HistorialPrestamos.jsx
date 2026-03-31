@@ -953,13 +953,13 @@ export default function HistorialPrestamos() {
   }, []);
 
   // Cargar préstamos al seleccionar usuario
-  function handleSelectUser(nombre) {
-    setSelectedUser(nombre);
+  function handleSelectUser(user) {
+    setSelectedUser(user);
     setSelectedLoanId(null);
     setLoans([]);
     setLoansLoading(true);
     setLoansError(null);
-    API.get('/loans/catalog/by-user', { params: { nombre } })
+    API.get('/loans/catalog/by-user', { params: { numero_control: user.numero_control } })
       .then(({ data }) => setLoans(data))
       .catch(err => setLoansError(err.response?.data?.error || 'Error al cargar préstamos'))
       .finally(() => setLoansLoading(false));

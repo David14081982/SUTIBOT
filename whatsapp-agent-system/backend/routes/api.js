@@ -767,14 +767,14 @@ router.get('/loans/catalog/users', authMiddleware, adminOnly, async (_req, res) 
   }
 });
 
-// GET /api/loans/catalog/by-user?numero_control=X — préstamos de un usuario (sin amortización)
+// GET /api/loans/catalog/by-user?folio=X — préstamos de un usuario (sin amortización)
 router.get('/loans/catalog/by-user', authMiddleware, adminOnly, async (req, res) => {
   try {
-    const { numero_control } = req.query;
-    if (!numero_control) return res.status(400).json({ error: 'numero_control es requerido' });
+    const { folio } = req.query;
+    if (!folio) return res.status(400).json({ error: 'folio es requerido' });
     const loans = await getLoanDataFromSheets();
     const userLoans = loans
-      .filter(l => (l.numero_control || l.nombre) === numero_control)
+      .filter(l => (l.folio || l.nombre) === folio)
       .map(({ amortizacion, ...rest }) => rest)
       .sort((a, b) => {
         // Ordenar por fecha_autorizacion descendente

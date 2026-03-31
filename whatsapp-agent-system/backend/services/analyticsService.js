@@ -10,7 +10,7 @@ function getDashboardMetrics() {
     WHERE date(created_at) = ?
   `).get(today);
 
-  // Por estado
+  // Por estado (total histórico — refleja estado actual del sistema)
   const byStatus = db.prepare(`
     SELECT status, COUNT(*) as count FROM conversations
     GROUP BY status
@@ -19,53 +19,42 @@ function getDashboardMetrics() {
   const statusMap = {};
   byStatus.forEach(r => { statusMap[r.status] = r.count; });
 
-  // Mensajes bot vs agente hoy
-  const msgStats = db.prepare(`
-    SELECT
-      SUM(bot_messages) as bot_total,
-      SUM(agent_messages) as agent_total
-    FROM conversations
+  // Conversaciones respondidas por bot hoy (sin escalación al agente)
+  const botHandled = db.prepare(`
+    SELECT COUNT(*) as count FROM conversations
     WHERE date(created_at) = ?
+      AND summary IS NULL
   `).get(today);
 
-  // Tiempo promedio de respuesta (ms entre mensaje usuario y respuesta bot/agente)
+  // Tiempo promedio de PRIMERA respuesta hoy (bot o agente)
+  // Agrupa por mensaje de usuario y toma el MIN para evitar contar cada respuesta
   const avgResponse = db.prepare(`
-    SELECT AVG(
-      CAST((julianday(r.timestamp) - julianday(u.timestamp)) * 86400000 AS INTEGER)
-    ) as avg_ms
-    FROM messages u
-    JOIN messages r ON r.conversation_id = u.conversation_id
-      AND r.timestamp > u.timestamp
-      AND r.sender_type IN ('bot','agent')
-    WHERE u.sender_type = 'user'
-      AND date(u.timestamp) = ?
+    SELECT AVG(diff_ms) as avg_ms FROM (
+      SELECT MIN(
+        CAST((julianday(r.timestamp) - julianday(u.timestamp)) * 86400000 AS INTEGER)
+      ) as diff_ms
+      FROM messages u
+      JOIN messages r ON r.conversation_id = u.conversation_id
+        AND r.timestamp > u.timestamp
+        AND r.sender_type IN ('bot','agent')
+      WHERE u.sender_type = 'user'
+        AND date(u.timestamp) = ?
+      GROUP BY u.id
+    )
   `).get(today);
 
-  // Clientes inconformes
+  // Clientes inconformes (total activo — no resueltos)
   const disconform = db.prepare(`
-    SELECT COUNT(*) as count FROM conversations WHERE disconform = 1
+    SELECT COUNT(*) as count FROM conversations
+    WHERE disconform = 1 AND status != 'resolved'
   `).get();
 
-  // Conversaciones escaladas hoy
+  // Conversaciones escaladas a agente hoy
   const escalatedToday = db.prepare(`
     SELECT COUNT(*) as count FROM conversations
-    WHERE status IN ('waiting','active','resolved')
-      AND date(updated_at) = ?
+    WHERE date(updated_at) = ?
       AND summary IS NOT NULL
   `).get(today);
-
-  // Agentes más activos
-  const topAgents = db.prepare(`
-    SELECT u.name,
-      COUNT(CASE WHEN c.status = 'active' THEN 1 END) as active,
-      COUNT(CASE WHEN c.status = 'resolved' AND date(c.resolved_at) = ? THEN 1 END) as resolved_today
-    FROM users u
-    JOIN conversations c ON c.assigned_to = u.id
-    WHERE u.active = 1
-    GROUP BY u.id
-    ORDER BY resolved_today DESC
-    LIMIT 5
-  `).all(today);
 
   // Histórico 7 días
   const weekly = db.prepare(`
@@ -83,9 +72,9 @@ function getDashboardMetrics() {
   return {
     today: {
       conversations: todayConvs.total,
-      botResolved: msgStats.bot_total || 0,
+      botResolved:    botHandled.count,
       agentEscalated: escalatedToday.count,
-      avgResponseMs: Math.round(avgResponse.avg_ms || 0),
+      avgResponseMs:  Math.round(avgResponse.avg_ms || 0),
     },
     byStatus: {
       bot:      statusMap['bot']      || 0,
@@ -94,9 +83,43 @@ function getDashboardMetrics() {
       resolved: statusMap['resolved'] || 0,
     },
     disconform: disconform.count,
-    topAgents,
     weekly,
   };
 }
 
-module.exports = { getDashboardMetrics };
+// ─── Exportar historial completo de conversaciones ────────────────────────────
+function getConversationsReport({ from, to } = {}) {
+  const params = [];
+  let where = 'WHERE 1=1';
+
+  if (from) { where += ' AND date(c.created_at) >= ?'; params.push(from); }
+  if (to)   { where += ' AND date(c.created_at) <= ?'; params.push(to);   }
+
+  return db.prepare(`
+    SELECT
+      c.id                                          AS id_conversacion,
+      c.created_at                                  AS fecha_inicio,
+      c.resolved_at                                 AS fecha_resolucion,
+      ct.name                                       AS contacto,
+      ct.phone                                      AS telefono,
+      c.status                                      AS estado,
+      COALESCE(u.name, '')                          AS agente,
+      COALESCE(d.name, '')                          AS area,
+      c.bot_messages                                AS mensajes_bot,
+      c.agent_messages                              AS mensajes_agente,
+      (SELECT COUNT(*) FROM messages m
+        WHERE m.conversation_id = c.id
+          AND m.sender_type = 'user')               AS mensajes_usuario,
+      CASE WHEN c.summary IS NOT NULL THEN 'Sí' ELSE 'No' END AS escalada,
+      CASE WHEN c.disconform = 1      THEN 'Sí' ELSE 'No' END AS inconforme,
+      COALESCE(c.summary, '')                       AS resumen_ia
+    FROM conversations c
+    JOIN contacts ct ON ct.id = c.contact_id
+    LEFT JOIN users u ON u.id = c.assigned_to
+    LEFT JOIN departments d ON d.id = c.department_id
+    ${where}
+    ORDER BY c.created_at DESC
+  `).all(...params);
+}
+
+module.exports = { getDashboardMetrics, getConversationsReport };

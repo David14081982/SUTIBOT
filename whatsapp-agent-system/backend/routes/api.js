@@ -383,6 +383,39 @@ router.post('/faq/push', authMiddleware, adminOnly, async (req, res) => {
 // ─── MÉTRICAS ─────────────────────────────────────────────────────────────────
 router.get('/metrics', authMiddleware, (_req, res) => res.json(getDashboardMetrics()));
 
+// GET /metrics/export/csv?from=YYYY-MM-DD&to=YYYY-MM-DD
+router.get('/metrics/export/csv', authMiddleware, adminOnly, (req, res) => {
+  const { from, to } = req.query;
+  const rows = getConversationsReport({ from, to });
+
+  const headers = [
+    'ID Conversación','Fecha Inicio','Fecha Resolución','Contacto','Teléfono',
+    'Estado','Agente','Área','Mensajes Bot','Mensajes Agente','Mensajes Usuario',
+    'Escalada','Inconforme','Resumen IA',
+  ];
+
+  const escape = v => {
+    const s = v == null ? '' : String(v);
+    return s.includes(',') || s.includes('"') || s.includes('\n')
+      ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+
+  const lines = [
+    headers.join(','),
+    ...rows.map(r => [
+      r.id_conversacion, r.fecha_inicio, r.fecha_resolucion, r.contacto,
+      r.telefono, r.estado, r.agente, r.area,
+      r.mensajes_bot, r.mensajes_agente, r.mensajes_usuario,
+      r.escalada, r.inconforme, r.resumen_ia,
+    ].map(escape).join(',')),
+  ];
+
+  const filename = `historial_conversaciones_${(from || 'inicio')}_${(to || 'hoy')}.csv`;
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.send('\uFEFF' + lines.join('\r\n')); // BOM para Excel en español
+});
+
 // ─── HERRAMIENTAS ─────────────────────────────────────────────────────────────
 router.post('/tools/birthdays/send', authMiddleware, adminOnly, async (_req, res) => {
   await sendBirthdayMessages(); res.json({ ok: true });

@@ -11,7 +11,10 @@ const { db } = require('./models/database');
 function getCachedFAQ() {
   try {
     return db.prepare(`SELECT * FROM faq WHERE active = 1`).all();
-  } catch { return []; }
+  } catch (e) {
+    console.warn('   ⚠️  FAQ error:', e.message);
+    return [];
+  }
 }
 
 async function runTest(userText) {

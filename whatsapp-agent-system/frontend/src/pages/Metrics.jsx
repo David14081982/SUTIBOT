@@ -57,9 +57,12 @@ const Tip = ({ active, payload, label }) => {
 };
 
 export default function Metrics() {
-  const [metrics, setMetrics]     = useState(null);
-  const [agentStats, setAgents]   = useState([]);
-  const [loading, setLoading]     = useState(true);
+  const [metrics, setMetrics]       = useState(null);
+  const [agentStats, setAgents]     = useState([]);
+  const [loading, setLoading]       = useState(true);
+  const [csvFrom, setCsvFrom]       = useState('');
+  const [csvTo, setCsvTo]           = useState('');
+  const [csvLoading, setCsvLoading] = useState(false);
 
   async function load() {
     setLoading(true);
@@ -67,6 +70,24 @@ export default function Metrics() {
       const [m, a] = await Promise.all([API.get('/metrics'), API.get('/agents/stats')]);
       setMetrics(m.data); setAgents(a.data);
     } finally { setLoading(false); }
+  }
+
+  async function downloadCSV() {
+    setCsvLoading(true);
+    try {
+      const params = new URLSearchParams();
+      if (csvFrom) params.append('from', csvFrom);
+      if (csvTo)   params.append('to',   csvTo);
+      const res = await API.get(`/metrics/export/csv?${params}`, { responseType: 'blob' });
+      const url  = URL.createObjectURL(new Blob([res.data], { type: 'text/csv;charset=utf-8;' }));
+      const link = document.createElement('a');
+      const from = csvFrom || 'inicio';
+      const to   = csvTo   || 'hoy';
+      link.href = url;
+      link.download = `historial_conversaciones_${from}_${to}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } finally { setCsvLoading(false); }
   }
 
   useEffect(() => { load(); }, []);

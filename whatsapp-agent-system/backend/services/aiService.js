@@ -99,8 +99,14 @@ function searchFAQFuse(userMessage, faqs) {
   }
 
   // ── Fallback por palabras clave ──────────────────────────────────────────
-  // CAMBIO: para preguntas cortas (≤5 palabras) basta 1 coincidencia de 4+ letras
-  const msgWords  = userMessage.toLowerCase().split(/\s+/).filter(w => w.length >= 4);
+  const PROGRAM_KEYWORDS = [
+    'sutiexpress', 'caja chica', 'caja de ahorro', 'adelanto de nomina',
+    'adelanto de nómina', 'ahorro voluntario',
+  ];
+  const msgLower  = userMessage.toLowerCase();
+  const hasProgram = PROGRAM_KEYWORDS.some(kw => msgLower.includes(kw));
+
+  const msgWords  = msgLower.split(/\s+/).filter(w => w.length >= 4);
   const isShort   = msgWords.length <= 5;
   const minMatch  = isShort ? 2 : 2;
 
@@ -110,6 +116,14 @@ function searchFAQFuse(userMessage, faqs) {
       faqWords.some(fw => fw.includes(w) || w.includes(fw))
     );
     if (matches.length >= minMatch) {
+      // Si la pregunta menciona un programa específico, solo devolver el FAQ
+      // si su pregunta también menciona ESE mismo programa
+      if (hasProgram) {
+        const faqMentionsProgram = PROGRAM_KEYWORDS.some(kw =>
+          faq.question.toLowerCase().includes(kw)
+        );
+        if (!faqMentionsProgram) continue;
+      }
       return {
         answer: faq.answer,
         source: 'keyword_faq',

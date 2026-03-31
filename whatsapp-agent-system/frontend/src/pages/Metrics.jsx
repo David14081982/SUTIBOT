@@ -131,7 +131,7 @@ export default function Metrics() {
       {/* Stat cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard label="Conversaciones hoy"     value={metrics?.today?.conversations}  icon={MessageSquare} color="lime"   />
-        <StatCard label="Respondidas por bot"     value={metrics?.today?.botResolved}    icon={Bot}           color="blue"   />
+        <StatCard label="Atendidas por bot"        value={metrics?.today?.botResolved}    icon={Bot}           color="blue"   sub="sin escalación" />
         <StatCard label="Escaladas a agente"      value={metrics?.today?.agentEscalated} icon={UserCheck}     color="yellow" />
         <StatCard label="Tiempo prom. respuesta"  value={avgSec}                         icon={Clock}         color="purple" sub="primera respuesta" />
       </div>

@@ -197,7 +197,10 @@ function DeleteConfirmModal({ conv, onConfirm, onCancel, deleting }) {
             </div>
             <div className="flex items-center justify-between text-xs">
               <span className="text-text-muted">Teléfono</span>
-              <span className="text-text-primary">+{conv.phone}</span>
+              {conv.is_unresolved_lid
+                ? <span className="text-amber-600 font-medium">Sin identificar (ID interno WA)</span>
+                : <span className="text-text-primary">+{conv.phone}</span>
+              }
             </div>
             <div className="flex items-center justify-between text-xs">
               <span className="text-text-muted">Estado</span>

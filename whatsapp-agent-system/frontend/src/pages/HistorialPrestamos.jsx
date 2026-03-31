@@ -986,7 +986,7 @@ export default function HistorialPrestamos() {
           users={users}
           loading={usersLoading}
           error={usersError}
-          selected={selectedUser?.numero_control ?? null}
+          selected={selectedUser?.folio ?? null}
           onSelect={handleSelectUser}
         />
       </aside>

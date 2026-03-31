@@ -181,9 +181,12 @@ export default function Metrics() {
 
         {/* Estado actual */}
         <div className="bg-surface-card border border-surface-border rounded-2xl p-5 shadow-card">
-          <div className="flex items-center gap-2 mb-5">
-            <MessageSquare className="w-4 h-4 text-blue-600" />
-            <h3 className="font-semibold text-text-primary text-sm">Estado actual</h3>
+          <div className="flex items-center justify-between mb-5">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-blue-600" />
+              <h3 className="font-semibold text-text-primary text-sm">Estado actual</h3>
+            </div>
+            <span className="text-xs text-text-muted bg-surface border border-surface-border px-2 py-0.5 rounded-full">Total histórico</span>
           </div>
           <ResponsiveContainer width="100%" height={200}>
             <BarChart data={statusData} barSize={40}>

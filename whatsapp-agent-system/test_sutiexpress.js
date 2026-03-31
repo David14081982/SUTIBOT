@@ -2,10 +2,10 @@
 'use strict';
 require('dotenv').config();
 
-const { searchFAQWithAI, searchFAQFuse } = require('./backend/services/aiService');
-const ragService = require('./backend/services/ragService');
-const { handleFlow }  = require('./backend/services/flowService');
-const { db } = require('./backend/models/database');
+const { searchFAQWithAI, searchFAQFuse } = require('./services/aiService');
+const ragService = require('./services/ragService');
+const { handleFlow }  = require('./services/flowService');
+const { db } = require('./models/database');
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 function getCachedFAQ() {

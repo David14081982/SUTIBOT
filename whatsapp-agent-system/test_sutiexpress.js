@@ -1,87 +1,104 @@
-// test_sutiexpress.js — Simula el pipeline completo del bot para una pregunta sobre SUTIEXPRESS
+// test_completo.js — Testeo real del pipeline completo del bot
 'use strict';
 require('dotenv').config();
 
-const { searchFAQWithAI, searchFAQFuse } = require('./services/aiService');
-const ragService = require('./services/ragService');
-const { handleFlow }  = require('./services/flowService');
-const { db } = require('./models/database');
-
-// ── helpers ──────────────────────────────────────────────────────────────────
-function getCachedFAQ() {
-  try {
-    return db.prepare(`SELECT * FROM faq WHERE active = 1`).all();
-  } catch (e) {
-    console.warn('   ⚠️  FAQ error:', e.message);
-    return [];
-  }
-}
-
-async function runTest(userText) {
-  console.log('\n' + '═'.repeat(70));
-  console.log(`👤 Usuario: "${userText}"`);
-  console.log('═'.repeat(70));
-
-  const mockConv = { id: 9999, status: 'bot' };
-
-  // ── Paso 1: Flujo de préstamos/ahorro ──────────────────────────────────────
-  console.log('\n[1/3] Verificando flujo de préstamos (flowService)...');
-  const flowResult = await handleFlow(mockConv, userText);
-  if (flowResult.handled) {
-    console.log('✅  Flujo activado. Respuesta:');
-    console.log('─'.repeat(60));
-    console.log(flowResult.reply);
-    console.log('─'.repeat(60));
-    return;
-  }
-  console.log('   → Flujo no activado (pasa a FAQ/RAG)');
-
-  // ── Paso 2: FAQ ────────────────────────────────────────────────────────────
-  console.log('\n[2/3] Buscando en FAQ...');
-  const faqs = getCachedFAQ();
-  console.log(`   → ${faqs.length} FAQs cargados`);
-  const faqResult = await searchFAQWithAI(userText, faqs);
-  if (faqResult) {
-    console.log(`✅  FAQ respondió (fuente: ${faqResult.source}). Respuesta:`);
-    console.log('─'.repeat(60));
-    console.log(faqResult.answer);
-    console.log('─'.repeat(60));
-    return;
-  }
-  console.log('   → FAQ sin respuesta, pasa a RAG');
-
-  // ── Paso 3: RAG ────────────────────────────────────────────────────────────
-  console.log('\n[3/3] Consultando RAG...');
-  const ragAnswer = await ragService.searchRAG(userText, 'Centro de Ayuda', []);
-  if (ragAnswer) {
-    console.log('✅  RAG respondió. Respuesta final del bot:');
-    console.log('─'.repeat(60));
-    console.log(ragAnswer);
-    console.log('─'.repeat(60));
-  } else {
-    console.log('❌  RAG sin respuesta → el bot ESCALARÍA al asesor humano');
-  }
-}
-
-// ── Preguntas de prueba ───────────────────────────────────────────────────────
-(async () => {
+async function init() {
   const { initializeDatabase } = require('./models/database');
   await initializeDatabase();
-  const preguntas = [
-    '¿Qué es el préstamo SUTIEXPRESS?',
-    '¿Cuánto me pueden prestar con SUTIEXPRESS?',
-    '¿Cuáles son los requisitos del SUTIEXPRESS?',
-  ];
+}
 
-  for (const p of preguntas) {
-    await runTest(p);
-    await new Promise(r => setTimeout(r, 1000)); // pausa entre llamadas
+const { searchFAQWithAI } = require('./services/aiService');
+const ragService           = require('./services/ragService');
+const { handleFlow }       = require('./services/flowService');
+const { db }               = require('./models/database');
+
+function getCachedFAQ() {
+  try { return db.prepare(`SELECT * FROM faq WHERE active = 1`).all(); }
+  catch { return []; }
+}
+
+let testNum = 0;
+let passed  = 0;
+let failed  = 0;
+
+async function ask(userText) {
+  testNum++;
+  console.log(`\n${'─'.repeat(70)}`);
+  console.log(`[${testNum}] 👤 "${userText}"`);
+  console.log('─'.repeat(70));
+
+  const mockConv = { id: 9999 + testNum, status: 'bot' };
+
+  // Paso 1: flujo préstamos/ahorro
+  const flowResult = await handleFlow(mockConv, userText);
+  if (flowResult.handled) {
+    console.log(`   📍 Fuente: FLUJO (préstamos/ahorro)`);
+    console.log(`   🤖 ${flowResult.reply}`);
+    passed++;
+    return;
   }
 
+  // Paso 2: FAQ
+  const faqs      = getCachedFAQ();
+  const faqResult = await searchFAQWithAI(userText, faqs);
+  if (faqResult) {
+    console.log(`   📍 Fuente: FAQ (${faqResult.source})`);
+    console.log(`   🤖 ${faqResult.answer}`);
+    passed++;
+    return;
+  }
+
+  // Paso 3: RAG
+  const ragAnswer = await ragService.searchRAG(userText, 'Centro de Ayuda', []);
+  if (ragAnswer) {
+    console.log(`   📍 Fuente: RAG`);
+    console.log(`   🤖 ${ragAnswer}`);
+    passed++;
+    return;
+  }
+
+  console.log(`   ❌ SIN RESPUESTA → escalaría al asesor humano`);
+  failed++;
+}
+
+(async () => {
+  await init();
+
   console.log('\n' + '═'.repeat(70));
-  console.log('✅  Test finalizado.');
+  console.log('          TESTEO COMPLETO DEL BOT — SUTIBOT');
+  console.log('═'.repeat(70));
+
+  // ── SUTIEXPRESS ─────────────────────────────────────────────────────────────
+  await ask('¿Qué es el préstamo SUTIEXPRESS?');
+  await ask('¿Cuánto me pueden prestar con SUTIEXPRESS?');
+  await ask('¿Cuáles son los requisitos del SUTIEXPRESS?');
+  await ask('¿Qué tasa de interés tiene el SUTIEXPRESS?');
+
+  // ── CAJA CHICA ───────────────────────────────────────────────────────────────
+  await ask('¿Cómo funciona el préstamo de caja chica?');
+  await ask('¿Cuánto me prestan en caja chica?');
+
+  // ── CAJA DE AHORRO ───────────────────────────────────────────────────────────
+  await ask('¿Cómo funciona el préstamo de caja de ahorro?');
+
+  // ── AHORRO VOLUNTARIO ────────────────────────────────────────────────────────
+  await ask('¿Qué rendimiento ofrece el ahorro voluntario?');
+  await ask('¿Cuánto me dan si ahorro?');
+
+  // ── ADELANTO NÓMINA ──────────────────────────────────────────────────────────
+  await ask('¿Cómo funciona el adelanto de nómina?');
+
+  // ── FAQ ──────────────────────────────────────────────────────────────────────
+  await ask('¿El aval debe ser del mismo sindicato?');
+  await ask('¿Se puede reestructurar un préstamo?');
+
+  // ── PREGUNTAS GENERALES ──────────────────────────────────────────────────────
+  await ask('¿Qué tipos de préstamos tienen disponibles?');
+  await ask('¿Cuánto me prestan?');
+
+  // ── RESUMEN ──────────────────────────────────────────────────────────────────
+  console.log('\n' + '═'.repeat(70));
+  console.log(`RESULTADO: ${passed} respondidas ✅   ${failed} sin respuesta ❌   (${testNum} total)`);
+  console.log('═'.repeat(70));
   process.exit(0);
-})().catch(err => {
-  console.error('Error en test:', err);
-  process.exit(1);
-});
+})().catch(e => { console.error(e); process.exit(1); });

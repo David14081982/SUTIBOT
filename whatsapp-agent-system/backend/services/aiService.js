@@ -103,8 +103,9 @@ function searchFAQFuse(userMessage, faqs) {
     'sutiexpress', 'caja chica', 'caja de ahorro', 'adelanto de nomina',
     'adelanto de nómina', 'ahorro voluntario',
   ];
-  const msgLower  = userMessage.toLowerCase();
-  const hasProgram = PROGRAM_KEYWORDS.some(kw => msgLower.includes(kw));
+  const msgLower    = userMessage.toLowerCase();
+  // Detectar exactamente qué programas menciona el usuario
+  const userPrograms = PROGRAM_KEYWORDS.filter(kw => msgLower.includes(kw));
 
   const msgWords  = msgLower.split(/\s+/).filter(w => w.length >= 4);
   const isShort   = msgWords.length <= 5;
@@ -116,13 +117,12 @@ function searchFAQFuse(userMessage, faqs) {
       faqWords.some(fw => fw.includes(w) || w.includes(fw))
     );
     if (matches.length >= minMatch) {
-      // Si la pregunta menciona un programa específico, solo devolver el FAQ
-      // si su pregunta también menciona ESE mismo programa
-      if (hasProgram) {
-        const faqMentionsProgram = PROGRAM_KEYWORDS.some(kw =>
-          faq.question.toLowerCase().includes(kw)
-        );
-        if (!faqMentionsProgram) continue;
+      // Si el usuario preguntó por un programa específico, solo devolver el FAQ
+      // si su pregunta menciona ESE MISMO programa — no cualquier otro
+      if (userPrograms.length > 0) {
+        const faqQuestion   = faq.question.toLowerCase();
+        const sameProgram   = userPrograms.some(kw => faqQuestion.includes(kw));
+        if (!sameProgram) continue;
       }
       return {
         answer: faq.answer,

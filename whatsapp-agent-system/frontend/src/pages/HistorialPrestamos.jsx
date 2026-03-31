@@ -75,7 +75,7 @@ function UserList({ users, loading, error, selected, onSelect }) {
             <div className="flex-1 min-w-0">
               <p className={clsx(
                 'text-xs font-medium truncate',
-                selected === u.numero_control ? 'text-lime-700' : 'text-text-primary'
+                selected === u.folio ? 'text-lime-700' : 'text-text-primary'
               )}>
                 {u.nombre}
               </p>

@@ -65,6 +65,8 @@ async function runTest(userText) {
 
 // ── Preguntas de prueba ───────────────────────────────────────────────────────
 (async () => {
+  const { initializeDatabase } = require('./models/database');
+  await initializeDatabase();
   const preguntas = [
     '¿Qué es el préstamo SUTIEXPRESS?',
     '¿Cuánto me pueden prestar con SUTIEXPRESS?',

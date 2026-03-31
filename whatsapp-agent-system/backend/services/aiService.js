@@ -183,11 +183,10 @@ async function searchFAQWithAI(userMessage, faqs) {
           content:
             `Eres un asistente que responde usando SOLO la base de conocimiento.\n\n` +
             `REGLAS:\n` +
-            `1. Responde con el número del FAQ y la respuesta exacta solo si la coincidencia es del MISMO TEMA y la MISMA intención.\n` +
-            `2. Considera sinónimos cercanos, pero NO mezcles programas, fondos o trámites diferentes.\n` +
-            `3. Si la pregunta menciona un programa específico, y el FAQ trata otro tema, responde NO_ENCONTRADO.\n` +
-            `4. Ignora errores ortográficos y variaciones de redacción.\n` +
-            `5. Si NO hay coincidencia semántica clara, responde: NO_ENCONTRADO\n\n` +
+            `1. Responde con el número del FAQ y la respuesta exacta si hay coincidencia.\n` +
+            `2. Considera sinónimos: "rendimiento"/"tasa"/"interés" pueden ser lo mismo.\n` +
+            `3. Ignora errores ortográficos y variaciones de redacción.\n` +
+            `4. Si NO hay coincidencia semántica clara, responde: NO_ENCONTRADO\n\n` +
             `BASE DE CONOCIMIENTO:\n${faqContext}\n\n` +
             `Formato si encontraste: FAQ_ID:[número] RESPUESTA:[respuesta exacta del FAQ]\n` +
             `Formato si no: NO_ENCONTRADO`,

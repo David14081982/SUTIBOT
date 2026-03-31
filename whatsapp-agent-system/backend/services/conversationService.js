@@ -155,12 +155,12 @@ function getAllConversations(userRole = 'admin', userDepartmentId = null, seeAll
 
   if (userRole !== 'admin' && !seeAll) {
     if (userDepartmentId && userId) {
-      // Agente con departamento: sus asignadas + cola de su dpto + en espera sin departamento
-      where  = "WHERE (c.assigned_to=? OR c.department_id=? OR (c.status='waiting' AND c.department_id IS NULL))";
+      // Agente con departamento: sus asignadas + cola de su dpto + sin departamento asignado
+      where  = "WHERE (c.assigned_to=? OR c.department_id=? OR c.department_id IS NULL)";
       params = [userId, userDepartmentId];
     } else if (userId) {
-      // Agente sin departamento: sus asignadas + en espera sin departamento
-      where  = "WHERE (c.assigned_to=? OR (c.status='waiting' AND c.department_id IS NULL))";
+      // Agente sin departamento: sus asignadas + cualquier conv sin departamento
+      where  = "WHERE (c.assigned_to=? OR c.department_id IS NULL)";
       params = [userId];
     }
   }

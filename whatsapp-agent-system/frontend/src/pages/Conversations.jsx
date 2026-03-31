@@ -297,27 +297,37 @@ export default function Conversations() {
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
 
   // ── Socket.IO ────────────────────────────────────────────────────────────────
+  // Ref para acceder al selected más reciente sin que sea dependencia del efecto,
+  // evitando que el efecto se destruya/re-cree en cada cambio de selected.
+  const selectedRef = useRef(selected);
+  useEffect(() => { selectedRef.current = selected; }, [selected]);
+
   useEffect(() => {
     if (!socket) return;
-    socket.on('message:new', ({ conversationId, message }) => {
-      if (selected?.id === conversationId) setMessages(m => [...m, message]);
+
+    function onMessageNew({ conversationId, message }) {
+      if (selectedRef.current?.id === conversationId) setMessages(m => [...m, message]);
       loadConvs();
-    });
-    socket.on('conversation:updated',  () => loadConvs());
-    socket.on('conversation:escalated', () => loadConvs());
-    // Cuando otro cliente borra una conversación, refrescar lista
-    socket.on('conversation:deleted', ({ conversationId }) => {
+    }
+    function onConvUpdated()  { loadConvs(); }
+    function onConvEscalated() { loadConvs(); }
+    function onConvDeleted({ conversationId }) {
       loadConvs();
-      // Si la conversación borrada estaba abierta, deseleccionarla
       setSelected(prev => prev?.id === conversationId ? null : prev);
-    });
+    }
+
+    socket.on('message:new',            onMessageNew);
+    socket.on('conversation:updated',   onConvUpdated);
+    socket.on('conversation:escalated', onConvEscalated);
+    socket.on('conversation:deleted',   onConvDeleted);
+
     return () => {
-      socket.off('message:new');
-      socket.off('conversation:updated');
-      socket.off('conversation:escalated');
-      socket.off('conversation:deleted');
+      socket.off('message:new',            onMessageNew);
+      socket.off('conversation:updated',   onConvUpdated);
+      socket.off('conversation:escalated', onConvEscalated);
+      socket.off('conversation:deleted',   onConvDeleted);
     };
-  }, [socket, selected, loadConvs]);
+  }, [socket, loadConvs]);
 
   // ── Acciones de conversación ─────────────────────────────────────────────────
   async function handleSend(e) {

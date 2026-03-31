@@ -190,19 +190,12 @@ function getConversationsByStatus(status, userRole = 'admin', userDepartmentId =
 
   if (userRole !== 'admin' && !seeAll) {
     if (userDepartmentId && userId) {
-      // Para 'waiting' sin departamento: visible a cualquier agente (sin home dept)
-      if (status === 'waiting') {
-        where  += ' AND (c.assigned_to=? OR c.department_id=? OR c.department_id IS NULL)';
-      } else {
-        where  += ' AND (c.assigned_to=? OR c.department_id=?)';
-      }
+      // Agente con departamento: sus asignadas + su dpto + sin departamento
+      where  += ' AND (c.assigned_to=? OR c.department_id=? OR c.department_id IS NULL)';
       params.push(userId, userDepartmentId);
     } else if (userId) {
-      if (status === 'waiting') {
-        where  += ' AND (c.assigned_to=? OR c.department_id IS NULL)';
-      } else {
-        where  += ' AND c.assigned_to=?';
-      }
+      // Agente sin departamento: sus asignadas + sin departamento
+      where  += ' AND (c.assigned_to=? OR c.department_id IS NULL)';
       params.push(userId);
     }
   }

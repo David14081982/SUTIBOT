@@ -58,11 +58,11 @@ function UserList({ users, loading, error, selected, onSelect }) {
         )}
         {!loading && !error && filtered.map(u => (
           <button
-            key={u.numero_control}
+            key={u.folio}
             onClick={() => onSelect(u)}
             className={clsx(
               'w-full flex items-center gap-2.5 px-4 py-2.5 text-left border-b border-surface-border transition-colors',
-              selected === u.numero_control
+              selected === u.folio
                 ? 'bg-lime-50 border-l-2 border-l-lime-500'
                 : 'hover:bg-surface-hover'
             )}

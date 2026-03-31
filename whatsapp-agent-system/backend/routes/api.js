@@ -70,7 +70,7 @@ const {
 const {
   getAllFAQ, createFAQ, updateFAQ, deleteFAQ, getFAQTopics, removeMedia,
 } = require('../services/faqService');
-const { getDashboardMetrics }                      = require('../services/analyticsService');
+const { getDashboardMetrics, getConversationsReport } = require('../services/analyticsService');
 const { getStatus, sendMessage: waSend, disconnect: waDisconnect, connectWhatsApp } = require('../services/whatsappClient');
 const { syncFAQFromSheets, pushFAQToSheets }       = require('../services/sheetsService');
 const {

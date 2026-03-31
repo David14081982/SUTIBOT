@@ -202,6 +202,34 @@ export default function Metrics() {
         </div>
       </div>
 
+      {/* Exportar CSV */}
+      <div className="bg-surface-card border border-surface-border rounded-2xl p-5 shadow-card">
+        <div className="flex items-center gap-2 mb-4">
+          <Download className="w-4 h-4 text-lime-600" />
+          <h3 className="font-semibold text-text-primary text-sm">Exportar historial de conversaciones</h3>
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-text-muted font-medium">Desde</label>
+            <input type="date" value={csvFrom} onChange={e => setCsvFrom(e.target.value)}
+              className="px-3 py-2 text-sm border border-surface-border rounded-xl bg-surface text-text-primary focus:outline-none focus:border-lime-400" />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label className="text-xs text-text-muted font-medium">Hasta</label>
+            <input type="date" value={csvTo} onChange={e => setCsvTo(e.target.value)}
+              className="px-3 py-2 text-sm border border-surface-border rounded-xl bg-surface text-text-primary focus:outline-none focus:border-lime-400" />
+          </div>
+          <button onClick={downloadCSV} disabled={csvLoading}
+            className="flex items-center gap-2 px-4 py-2 bg-lime-500 hover:bg-lime-600 disabled:opacity-50 text-white text-sm font-semibold rounded-xl transition-colors shadow-sm">
+            {csvLoading
+              ? <RefreshCw className="w-4 h-4 animate-spin" />
+              : <Download className="w-4 h-4" />}
+            {csvLoading ? 'Generando…' : 'Descargar CSV'}
+          </button>
+          <p className="text-xs text-text-muted self-center">Deja las fechas vacías para exportar todo el historial.</p>
+        </div>
+      </div>
+
       {/* Agentes */}
       {agentStats.length > 0 && (
         <div className="bg-surface-card border border-surface-border rounded-2xl p-5 shadow-card">

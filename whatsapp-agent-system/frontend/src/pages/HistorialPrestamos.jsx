@@ -75,7 +75,7 @@ function UserList({ users, loading, error, selected, onSelect }) {
             <div className="flex-1 min-w-0">
               <p className={clsx(
                 'text-xs font-medium truncate',
-                selected === u.nombre ? 'text-lime-700' : 'text-text-primary'
+                selected === u.numero_control ? 'text-lime-700' : 'text-text-primary'
               )}>
                 {u.nombre}
               </p>
@@ -83,7 +83,7 @@ function UserList({ users, loading, error, selected, onSelect }) {
                 {u.total_prestamos} préstamo{u.total_prestamos !== 1 ? 's' : ''}
               </p>
             </div>
-            {selected === u.nombre && (
+            {selected === u.numero_control && (
               <ChevronRight className="w-3.5 h-3.5 text-lime-500 flex-shrink-0" />
             )}
           </button>

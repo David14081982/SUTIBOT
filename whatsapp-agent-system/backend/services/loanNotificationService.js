@@ -157,7 +157,7 @@ async function getLoanDataFromSheets() {
 
       const estatus = String(first[C.ESTATUS] || '').trim();
 
-      loans.push({ loan_id: loanId, numero_control, nombre, fondo, plazo, cantidad, total_a_pagar: totalAPagar, col_m: colM, col_q: colQ, row_count: rowCount, sum_col_n: sumColN, sum_col_o: sumColO, sum_col_b: sumColB, whatsapp, fecha_autorizacion: fechaAutorizacion, inicio_descuento: inicioDescuento, estatus, amortizacion });
+      loans.push({ loan_id: loanId, folio, nombre, fondo, plazo, cantidad, total_a_pagar: totalAPagar, col_m: colM, col_q: colQ, row_count: rowCount, sum_col_n: sumColN, sum_col_o: sumColO, sum_col_b: sumColB, whatsapp, fecha_autorizacion: fechaAutorizacion, inicio_descuento: inicioDescuento, estatus, amortizacion });
     }
 
     _loansCache     = loans;

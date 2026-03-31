@@ -114,7 +114,7 @@ async function getLoanDataFromSheets() {
     for (const [loanId, groupRows] of Object.entries(groups)) {
       const first          = groupRows[0];
       const nombre         = String(first[C.NOMBRE]        || '').trim();
-      const numero_control = String(first[1]               || '').trim(); // columna B
+      const folio          = String(first[C.FOLIO]          || '').trim(); // columna D
       const fondo       = String(first[C.FONDO]         || '').trim();
       const plazo       = String(first[C.PLAZO]         || '').trim();
       const cantidad    = String(first[C.CANTIDAD]      || '').trim();

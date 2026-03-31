@@ -268,11 +268,22 @@ export default function Conversations() {
       return true;
     });
     setConvs(deduped);
-    // Sincronizar selected con datos frescos
+    // Sincronizar selected con datos frescos — solo actualizar si hay cambio real
+    // para no disparar efectos dependientes de selected innecesariamente.
     setSelected(prev => {
       if (!prev) return null;
       const fresh = deduped.find(c => c.id === prev.id);
-      return fresh || prev;
+      if (!fresh) return prev;
+      // Comparar por campos clave para evitar re-render por nuevo objeto con mismos datos
+      if (
+        fresh.status        === prev.status &&
+        fresh.assigned_to   === prev.assigned_to &&
+        fresh.department_id === prev.department_id &&
+        fresh.summary       === prev.summary &&
+        fresh.disconform    === prev.disconform &&
+        fresh.updated_at    === prev.updated_at
+      ) return prev;
+      return fresh;
     });
   }, []);
 

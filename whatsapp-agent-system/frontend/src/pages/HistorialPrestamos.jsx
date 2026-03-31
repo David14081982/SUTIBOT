@@ -1014,7 +1014,7 @@ export default function HistorialPrestamos() {
               selectedLoanId ? 'w-80 flex-shrink-0' : 'flex-1'
             )}>
               <LoanList
-                nombre={selectedUser}
+                nombre={selectedUser.nombre}
                 loans={loans}
                 loading={loansLoading}
                 error={loansError}

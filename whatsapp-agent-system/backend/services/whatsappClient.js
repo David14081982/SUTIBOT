@@ -298,6 +298,28 @@ async function connectWhatsApp() {
         try {
           db.prepare("UPDATE contacts SET lid=? WHERE phone=?").run(c.lid, realPhone);
         } catch(e) { /* columna puede no existir aún en BD vieja */ }
+
+        // ── Reparar contactos rotos que guardaron el número @lid como phone ──
+        // Ocurre con contactos creados antes de que existiera el manejo de @lid:
+        // su phone es el dígito numérico del lid (ej: "259197082071060") en vez
+        // del teléfono real. Al recibir el evento contacts.upsert los reparamos.
+        try {
+          const lidNumeric = c.lid.replace('@lid', '').replace(/[^0-9]/g, '');
+          const broken = db.prepare(
+            "SELECT id FROM contacts WHERE phone=? AND jid LIKE '%@lid%' AND (lid IS NULL OR lid='')"
+          ).get(lidNumeric);
+          if (broken) {
+            const collision = db.prepare("SELECT id FROM contacts WHERE phone=?").get(realPhone);
+            if (!collision) {
+              db.prepare("UPDATE contacts SET phone=?, jid=?, lid=? WHERE id=?")
+                .run(realPhone, c.id, c.lid, broken.id);
+              console.log(`✅ Contacto reparado: ${lidNumeric} → ${realPhone}`);
+            }
+            // Si ya existe un contacto con el teléfono real, el roto queda
+            // marcado como irreparable sin fusión de datos — se deja intacto.
+          }
+        } catch(e) { console.warn('[lid-repair]', e.message); }
+
         // Procesar mensajes que llegaron antes de resolver el LID
         if (_lidPendingQueue.has(c.lid)) _flushLidQueue(c.lid, realPhone);
       }

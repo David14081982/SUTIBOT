@@ -752,10 +752,11 @@ router.get('/loans/catalog/users', authMiddleware, adminOnly, async (_req, res) 
     const loans = await getLoanDataFromSheets();
     const userMap = new Map();
     for (const loan of loans) {
-      if (!userMap.has(loan.nombre)) {
-        userMap.set(loan.nombre, { nombre: loan.nombre, total_prestamos: 0 });
+      const key = loan.numero_control || loan.nombre;
+      if (!userMap.has(key)) {
+        userMap.set(key, { nombre: loan.nombre, numero_control: key, total_prestamos: 0 });
       }
-      userMap.get(loan.nombre).total_prestamos++;
+      userMap.get(key).total_prestamos++;
     }
     const users = Array.from(userMap.values())
       .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));

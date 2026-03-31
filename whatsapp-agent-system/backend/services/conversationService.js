@@ -96,7 +96,8 @@ function getOrCreateConversation(phone, name = null) {
 function getConversationById(id) {
   return db.prepare(`
     SELECT c.*, ct.phone, ct.name as contact_name,
-           u.name as agent_name, d.name as department_name, d.color as department_color
+           u.name as agent_name, d.name as department_name, d.color as department_color,
+           (ct.jid LIKE '%@lid%' AND (ct.lid IS NULL OR ct.lid = '')) as is_unresolved_lid
     FROM conversations c
     JOIN contacts ct ON ct.id=c.contact_id
     LEFT JOIN users u ON u.id=c.assigned_to

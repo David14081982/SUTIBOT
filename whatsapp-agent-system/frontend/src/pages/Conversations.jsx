@@ -479,7 +479,9 @@ export default function Conversations() {
                     </span>
                   )}
                 </div>
-                <p className="text-text-muted text-xs">{selected.phone}</p>
+                <p className="text-text-muted text-xs">
+                  {selected.is_unresolved_lid ? 'Sin identificar (ID interno WA)' : `+${selected.phone}`}
+                </p>
               </div>
             </div>
 

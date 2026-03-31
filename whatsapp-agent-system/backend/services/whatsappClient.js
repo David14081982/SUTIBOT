@@ -543,8 +543,8 @@ async function handleIncomingMessage(msg) {
   const flowResult = await handleFlow(conv, text);
   if (flowResult.handled) {
     await sendMessageToJid(remoteJid, flowResult.reply);
-    saveMessage({ conversationId: conv.id, senderType: 'bot', content: flowResult.reply });
-    emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: flowResult.reply } });
+    const flowMsg = saveMessage({ conversationId: conv.id, senderType: 'bot', content: flowResult.reply });
+    emit('message:new', { conversationId: conv.id, message: flowMsg });
     console.log(`🔀 Flujo préstamos activo #${conv.id}`);
     return;
   }
@@ -553,8 +553,8 @@ async function handleIncomingMessage(msg) {
   if (isGreeting(text)) {
     const reply = getGreetingReply(text);
     await sendMessageToJid(remoteJid, reply);
-    saveMessage({ conversationId: conv.id, senderType: 'bot', content: reply });
-    emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: reply } });
+    const greetMsg = saveMessage({ conversationId: conv.id, senderType: 'bot', content: reply });
+    emit('message:new', { conversationId: conv.id, message: greetMsg });
     console.log(`👋 Saludo detectado — conv #${conv.id}`);
     return;
   }
@@ -563,8 +563,8 @@ async function handleIncomingMessage(msg) {
   if (isClosingMessage(text)) {
     const reply = `¡Con gusto! Si tienes alguna otra pregunta, estoy aquí para ayudarte. 😊`;
     await sendMessageToJid(remoteJid, reply);
-    saveMessage({ conversationId: conv.id, senderType: 'bot', content: reply });
-    emit('message:new', { conversationId: conv.id, message: { sender_type: 'bot', content: reply } });
+    const closeMsg = saveMessage({ conversationId: conv.id, senderType: 'bot', content: reply });
+    emit('message:new', { conversationId: conv.id, message: closeMsg });
     return;
   }
 

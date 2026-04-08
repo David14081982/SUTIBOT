@@ -445,8 +445,13 @@ async function connectWhatsApp() {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
-      if (type !== 'notify') return;
+      if (type !== 'notify' && type !== 'append') return;
       for (const msg of messages) {
+        // 'append' = sincronización histórica al reconectar.
+        // Solo procesamos fromMe=true (mensajes manuales del teléfono nunca capturados).
+        // Los mensajes de usuarios (fromMe=false) en 'append' ya están en BD
+        // porque se guardaron cuando llegaron como 'notify' en tiempo real.
+        if (type === 'append' && !msg.key.fromMe) continue;
         try { await handleIncomingMessage(msg); }
         catch(err) { console.error('❌ Error procesando mensaje:', err.message); }
       }

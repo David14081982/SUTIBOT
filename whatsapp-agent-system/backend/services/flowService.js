@@ -178,9 +178,15 @@ async function classifyIntent(text) {
             role: 'system',
             content:
               'Clasifica el mensaje del usuario en UNA sola palabra:\n' +
-              '- "prestamos" → si pregunta por montos, tasas o plazos de préstamos\n' +
-              '- "ahorro"    → si pregunta por rendimiento, tasa, ganancia o beneficios de ahorro voluntario\n' +
-              '- "otro"      → cualquier otra cosa\n' +
+              '- "prestamos" → SOLO si pregunta por montos, tasas o plazos de préstamos\n' +
+              '- "ahorro"    → SOLO si pregunta por rendimiento, tasa, ganancia o plazos de ahorro voluntario\n' +
+              '- "otro"      → cualquier otra cosa, incluyendo:\n' +
+              '  • preguntas de sí/no sobre si existe o aplica un programa\n' +
+              '  • preguntas sobre cómo solicitar, acceder o inscribirse a un programa\n' +
+              '  • preguntas sobre requisitos, documentos o procedimientos\n' +
+              '  • preguntas sobre compra de bienes (carros, electrodomésticos, etc.)\n' +
+              '  • verificaciones de información que le comentó un compañero\n' +
+              '  • saludos, quejas o cualquier tema que no sea montos/tasas/plazos\n' +
               'Responde ÚNICAMENTE la palabra, sin puntuación.',
           },
           { role: 'user', content: text },

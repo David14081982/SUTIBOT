@@ -358,6 +358,17 @@ async function handleFlow(conv, text) {
     return { handled: false };
   }
 
+  // Heurística de fragmento sintáctico también en primer turno
+  const FRAGMENT_STARTERS_FIRST = [
+    'después de', 'despues de', 'porque ', 'ya que ', 'aunque ',
+    'a partir de', 'una vez que', 'siempre que', 'tras ', 'durante ',
+    'mediante ', 'sin embargo', 'no obstante', 'por lo tanto',
+  ];
+  if (FRAGMENT_STARTERS_FIRST.some(s => firstReply.toLowerCase().startsWith(s))) {
+    console.log(`[flow] Fragmento en primer turno "${intent}" → pasando a FAQ/RAG`);
+    return { handled: false };
+  }
+
   setState(conv.id, intent, 'chatting', {
     history: [
       { role: 'user',      content: text       },

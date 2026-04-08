@@ -242,9 +242,18 @@ function buildSystemPrompt(loanText, flowType) {
     `3. Responde siempre en español, de forma amigable y concisa.\n` +
     `4. Haz UNA pregunta a la vez cuando necesites datos del usuario.\n\n`;
 
+  const instruccion =
+    `ANTES DE RESPONDER:\n` +
+    `1. Identifica el tipo de pregunta: ¿es de sí/no?, ¿pide un dato concreto?, ¿pide un proceso?\n` +
+    `2. Si es pregunta de sí/no o confirmación → empieza con "Sí" o "No", luego explica.\n` +
+    `3. Nunca respondas con un fragmento de oración. No empieces con "Después de", ` +
+    `"Porque", "Ya que", "A partir de", "Una vez que" ni ninguna conjunción sin contexto previo.\n` +
+    `4. Si el documento no tiene la información exacta → responde exactamente: NO_SCOPE\n\n`;
+
   if (flowType === 'ahorro') {
     return (
       base +
+      instruccion +
       `Tu función es informar sobre el programa de AHORRO VOLUNTARIO:\n` +
       `rendimiento, tasas de interés, plazos, montos mínimos y beneficios.\n` +
       `Interpreta sinónimos: "rendimiento", "tasa", "interés", "ganancia", "cuánto me dan"\n` +
@@ -256,6 +265,7 @@ function buildSystemPrompt(loanText, flowType) {
   // flowType === 'prestamos'
   return (
     base +
+    instruccion +
     `Tu función es informar sobre PRÉSTAMOS: montos, tasas y plazos disponibles.\n` +
     `Conversa de forma natural: primero pregunta el sindicato, luego la categoría.\n` +
     `Cuando tengas ambos datos, entrega solo la información de esa combinación.\n` +

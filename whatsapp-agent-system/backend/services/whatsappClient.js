@@ -360,6 +360,7 @@ function disconnect() {
 // ─── connectWhatsApp ─────────────────────────────────────────────────────────
 async function connectWhatsApp() {
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  _restoreLidQueue();  // recuperar mensajes @lid pendientes de sesión anterior
 
   try {
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_FOLDER);

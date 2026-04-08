@@ -337,8 +337,8 @@ async function validateRelevance(question, context, ai) {
     console.log(`[RAG] Gate: "${answer}" → ${isRelevant ? '✅ pasa' : '❌ bloquea'}`);
     return isRelevant;
   } catch (err) {
-    console.warn(`[RAG] Gate falló (${err.message}) → fail-open`);
-    return true;
+    console.warn(`[RAG] Gate falló (${err.message}) → fail-closed`);
+    return false;
   }
 }
 

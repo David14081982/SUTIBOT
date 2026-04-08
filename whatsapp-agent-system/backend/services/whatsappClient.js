@@ -61,11 +61,42 @@ const _lidPhoneMap = new Map();
 // ─── Cola de mensajes pendientes por LID no resuelto ─────────────────────────
 // { lidJid → [ { msg, ts } ] }  — expiran tras 10 min
 const _lidPendingQueue = new Map();
-const LID_QUEUE_TTL_MS = 10 * 60 * 1000;
+const LID_QUEUE_TTL_MS  = 10 * 60 * 1000;
+const LID_QUEUE_FILE    = './data/lid_pending_queue.json';
+
+// Persiste la cola en disco para sobrevivir reinicios del servidor
+function _persistLidQueue() {
+  try {
+    const serializable = {};
+    for (const [lid, items] of _lidPendingQueue.entries()) {
+      serializable[lid] = items.map(({ msg, ts }) => ({ msg: JSON.stringify(msg), ts }));
+    }
+    fs.writeFileSync(LID_QUEUE_FILE, JSON.stringify(serializable));
+  } catch(e) { console.warn('[lid-queue] No se pudo persistir:', e.message); }
+}
+
+// Restaura la cola desde disco al iniciar; descarta entradas expiradas
+function _restoreLidQueue() {
+  try {
+    if (!fs.existsSync(LID_QUEUE_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(LID_QUEUE_FILE, 'utf8'));
+    const now = Date.now();
+    let restored = 0;
+    for (const [lid, items] of Object.entries(raw)) {
+      const valid = items
+        .filter(({ ts }) => (now - ts) < LID_QUEUE_TTL_MS)
+        .map(({ msg, ts }) => ({ msg: JSON.parse(msg), ts }));
+      if (valid.length > 0) { _lidPendingQueue.set(lid, valid); restored += valid.length; }
+    }
+    if (restored > 0) console.log(`♻️  Cola @lid restaurada: ${restored} mensaje(s) pendientes`);
+    fs.unlinkSync(LID_QUEUE_FILE);
+  } catch(e) { console.warn('[lid-queue] No se pudo restaurar:', e.message); }
+}
 
 function _enqueueLidMessage(lidJid, msg) {
   if (!_lidPendingQueue.has(lidJid)) _lidPendingQueue.set(lidJid, []);
   _lidPendingQueue.get(lidJid).push({ msg, ts: Date.now() });
+  _persistLidQueue();
   console.log(`🕐 @lid pendiente encolado: ${lidJid} (${_lidPendingQueue.get(lidJid).length} en cola)`);
 }
 

@@ -116,6 +116,43 @@ async function _flushLidQueue(lidJid, phone) {
   }
 }
 
+// ─── Guardar mensaje enviado manualmente desde el teléfono ───────────────────
+// Se llama cuando llega fromMe=true y el ID NO está en _botSentMsgIds,
+// es decir, fue escrito a mano en el celular (no generado por el bot).
+// Se registra como senderType='agent' para que aparezca en el panel.
+async function _saveOutboundManualMessage(msg) {
+  const remoteJid = msg.key.remoteJid || '';
+  if (remoteJid.endsWith('@g.us') || remoteJid === 'status@broadcast') return;
+
+  const msgId = msg.key.id;
+  if (msgId && processedMsgIds.has(msgId)) return;
+  if (msgId) markProcessed(msgId);
+
+  const rawPhone = remoteJid.replace('@s.whatsapp.net', '').replace('@lid', '').replace(/[^0-9]/g, '');
+  if (!rawPhone || rawPhone.length > 15) return;
+
+  const msgType = Object.keys(msg.message || {})[0];
+  let text = '';
+  if (msgType === 'conversation' || msgType === 'extendedTextMessage') {
+    text = msg.message?.conversation || msg.message?.extendedTextMessage?.text || '';
+  } else if (msgType === 'imageMessage') {
+    text = msg.message?.imageMessage?.caption || '🖼️ Imagen';
+  } else if (msgType === 'audioMessage' || msgType === 'pttMessage') {
+    text = '🎤 [Audio]';
+  } else if (msgType === 'documentMessage') {
+    text = msg.message?.documentMessage?.caption || '📄 Documento';
+  }
+  if (!text.trim()) return;
+
+  const pushName = msg.pushName || rawPhone;
+  const conv = getOrCreateConversation(rawPhone, pushName);
+  try { db.prepare('UPDATE contacts SET jid=? WHERE phone=?').run(remoteJid, rawPhone); } catch(_) {}
+
+  const savedMsg = saveMessage({ conversationId: conv.id, senderType: 'agent', content: text });
+  emit('message:new', { conversationId: conv.id, message: savedMsg, conversation: conv });
+  console.log(`📲 Mensaje manual desde teléfono — conv #${conv.id}: "${text.slice(0, 60)}"`);
+}
+
 function setIO(io) {
   ioInstance = io;
   io.on('connection', (socket) => {

@@ -462,7 +462,14 @@ async function connectWhatsApp() {
 // MANEJADOR PRINCIPAL DE MENSAJES
 // ─────────────────────────────────────────────────────────────────────────────
 async function handleIncomingMessage(msg) {
-  if (msg.key.fromMe) return;
+  if (msg.key.fromMe) {
+    // Si el ID ya fue marcado como enviado por el bot → ignorar el eco de Baileys
+    const echoId = msg.key.id;
+    if (!echoId || _botSentMsgIds.has(echoId)) return;
+    // Mensaje escrito manualmente en el teléfono → registrar en el panel sin activar el bot
+    await _saveOutboundManualMessage(msg);
+    return;
+  }
 
   const msgId = msg.key.id;
   if (msgId && processedMsgIds.has(msgId)) return;

@@ -122,6 +122,15 @@ const EXCLUSION_KEYWORDS = [
   'informacion sobre', 'información sobre',
   'darme informacion', 'darme información',
   'info sobre', 'cuéntame sobre', 'cuentame sobre',
+  // ── Consultas de adquisición/elegibilidad — van al RAG, no al flujo ──
+  'comprar', 'adquirir', 'adquisicion', 'adquisición',
+  'vehiculo', 'vehículo', 'carro', 'coche', 'auto ', 'automovil', 'automóvil',
+  'es verdad que', 'es cierto que',
+  'me comentaron', 'me comentó', 'me dijeron', 'me dijo',
+  'puedo solicitar', 'se puede solicitar', 'puedo pedir',
+  'tengo que esperar', 'hay que esperar',
+  'puedo acceder', 'se puede acceder', 'como accedo', 'cómo accedo',
+  'como aplico', 'cómo aplico', 'como entro', 'cómo entro',
 ];
 
 // Keywords de ACTIVACIÓN para préstamos (fallback sin OpenAI)

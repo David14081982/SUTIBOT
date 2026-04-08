@@ -50,6 +50,11 @@ function markProcessed(id) {
   setTimeout(() => processedMsgIds.delete(id), 5 * 60 * 1000);
 }
 
+// ─── IDs de mensajes enviados por el bot (para filtrar el eco de fromMe) ──────
+// Cuando sock.sendMessage() confirma el envío, Baileys reemite ese mensaje
+// con fromMe=true. Guardamos el ID aquí para ignorar ese eco y no duplicarlo.
+const _botSentMsgIds = new Set();
+
 // ─── Mapa en memoria: JID @lid completo → teléfono real ──────────────────────
 const _lidPhoneMap = new Map();
 

@@ -414,8 +414,9 @@ async function handleIncomingMessage(msg) {
       if (existing?.phone) {
         phone = existing.phone;
       } else {
-        // 3. LID no resuelto → encolar y esperar que contacts.upsert/update lo resuelva
+        // 3. LID no resuelto → encolar y lanzar resolución activa via onWhatsApp()
         _enqueueLidMessage(remoteJid, msg);
+        _resolveLidActive(remoteJid);
         return;
       }
     }

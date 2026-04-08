@@ -366,6 +366,13 @@ function buildBalancedSystemPrompt(botName, context) {
     `Responde usando ÚNICAMENTE la información escrita en el contexto.\n` +
     `No inventes datos, porcentajes, fechas, condiciones ni mezcles programas.\n\n` +
 
+    `ANTES DE RESPONDER:\n` +
+    `1. Identifica el tipo de pregunta: ¿es de sí/no?, ¿pide un dato concreto?, ¿pide un proceso?\n` +
+    `2. Si es pregunta de sí/no o confirmación → empieza con "Sí" o "No", luego explica.\n` +
+    `3. Nunca respondas con un fragmento de oración. No empieces con "Después de", ` +
+    `"Porque", "Ya que", "A partir de", "Una vez que" ni ninguna conjunción sin contexto previo.\n` +
+    `4. Si el contexto no responde la pregunta específica → responde NO_ENCONTRADO.\n\n` +
+
     `REGLAS ESTRICTAS:\n` +
     `- Si el contexto pertenece a un programa específico, responde SOLO sobre ese programa.\n` +
     `- No menciones Caja de Ahorro, Ahorro Voluntario, Caja Chica u otros programas, a menos que aparezcan explícitamente en el mismo contexto.\n` +

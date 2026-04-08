@@ -64,6 +64,36 @@ function _enqueueLidMessage(lidJid, msg) {
   console.log(`🕐 @lid pendiente encolado: ${lidJid} (${_lidPendingQueue.get(lidJid).length} en cola)`);
 }
 
+// ─── Resolución activa de @lid via consulta a servidores WA ──────────────────
+// Se lanza en background cuando llega un mensaje con @lid no resuelto.
+// Llama a sock.onWhatsApp() que pregunta a WA por el JID real del LID.
+// Si lo obtiene, actualiza el mapa, la BD y vacía la cola pendiente.
+// Incluye debounce: si ya hay una resolución en curso para este lid, no duplica.
+const _lidResolvingSet = new Set();
+
+async function _resolveLidActive(lidJid) {
+  if (!sock || _lidResolvingSet.has(lidJid)) return;
+  _lidResolvingSet.add(lidJid);
+  try {
+    const results = await sock.onWhatsApp(lidJid);
+    const resolved = Array.isArray(results) ? results[0] : results;
+    if (resolved?.jid && resolved.jid.endsWith('@s.whatsapp.net')) {
+      const realPhone = resolved.jid.replace('@s.whatsapp.net', '').replace(/[^0-9]/g, '');
+      if (!realPhone || realPhone.length > 15) return;
+      _lidPhoneMap.set(lidJid, realPhone);
+      try { db.prepare("UPDATE contacts SET lid=? WHERE phone=?").run(lidJid, realPhone); } catch(_) {}
+      console.log(`✅ @lid resuelto activamente: ${lidJid} → ${realPhone}`);
+      if (_lidPendingQueue.has(lidJid)) await _flushLidQueue(lidJid, realPhone);
+    } else {
+      console.warn(`⚠️  onWhatsApp() no resolvió ${lidJid} — la cola esperará contacts.upsert`);
+    }
+  } catch (e) {
+    console.warn(`⚠️  _resolveLidActive(${lidJid}) falló: ${e.message}`);
+  } finally {
+    _lidResolvingSet.delete(lidJid);
+  }
+}
+
 async function _flushLidQueue(lidJid, phone) {
   const queue = _lidPendingQueue.get(lidJid);
   if (!queue || queue.length === 0) return;

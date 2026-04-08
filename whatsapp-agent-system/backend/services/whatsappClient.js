@@ -838,7 +838,12 @@ async function sendMessageToJid(jid, text) {
     return false;
   }
   try {
-    await sock.sendMessage(jid, { text });
+    const sent = await sock.sendMessage(jid, { text });
+    // Marcar el ID del mensaje enviado para ignorar su eco (fromMe=true) en messages.upsert
+    if (sent?.key?.id) {
+      _botSentMsgIds.add(sent.key.id);
+      setTimeout(() => _botSentMsgIds.delete(sent.key.id), 60 * 1000);
+    }
     console.log(`✅ Enviado a: ${jid}`);
     return true;
   } catch(err) {

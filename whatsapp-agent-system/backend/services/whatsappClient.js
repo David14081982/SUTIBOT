@@ -134,6 +134,7 @@ async function _flushLidQueue(lidJid, phone) {
   const queue = _lidPendingQueue.get(lidJid);
   if (!queue || queue.length === 0) return;
   _lidPendingQueue.delete(lidJid);
+  _persistLidQueue();  // actualizar archivo tras eliminar entrada
   const now = Date.now();
   const valid   = queue.filter(({ ts }) => (now - ts) < LID_QUEUE_TTL_MS);
   const expired = queue.length - valid.length;

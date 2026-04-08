@@ -328,6 +328,18 @@ async function handleFlow(conv, text) {
       return { handled: false };
     }
 
+    // Heurística de fragmento sintáctico: detecta respuestas sin contexto propio
+    const FRAGMENT_STARTERS = [
+      'después de', 'despues de', 'porque ', 'ya que ', 'aunque ',
+      'a partir de', 'una vez que', 'siempre que', 'tras ', 'durante ',
+      'mediante ', 'sin embargo', 'no obstante', 'por lo tanto',
+    ];
+    if (FRAGMENT_STARTERS.some(s => reply.toLowerCase().startsWith(s))) {
+      clearState(conv.id);
+      console.log(`[flow] Fragmento detectado → pasando a FAQ/RAG`);
+      return { handled: false };
+    }
+
     history.push({ role: 'assistant', content: reply });
     setState(conv.id, flowType, 'chatting', { history: history.slice(-10) });
     return { handled: true, reply };

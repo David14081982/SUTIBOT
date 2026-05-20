@@ -800,6 +800,32 @@ router.post('/loans/resume', authMiddleware, adminOnly, (_req, res) => {
   }
 });
 
+// POST /api/loans/send-amortization-by-folio — envío manual desde Historial de Préstamos
+router.post('/loans/send-amortization-by-folio', authMiddleware, async (req, res) => {
+  const { folio } = req.body;
+  if (!folio) return res.status(400).json({ error: 'folio es requerido' });
+  try {
+    const loans = await getLoanDataFromSheets();
+    const userLoans = loans.filter(l => (l.folio || l.nombre) === folio);
+    const phone = userLoans.find(l => l.whatsapp && l.whatsapp !== 'SIN_TELEFONO')?.whatsapp;
+    if (!phone) return res.status(404).json({ error: 'No se encontró número de WhatsApp para este usuario' });
+    const conv = getOrCreateConversation(phone, phone);
+    await handleAccountState(
+      conv,
+      phone,
+      phone,
+      (jid, msg)  => waSend(jid, msg, true),
+      (data)      => saveMessage(data),
+      (evt, data) => req.io?.emit(evt, data),
+      (convId)    => escalateToAgent(convId)
+    );
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('[send-amortization-by-folio]', e.message);
+    res.status(500).json({ error: 'Error al enviar amortización' });
+  }
+});
+
 // ─── CATÁLOGO DE PRÉSTAMOS (Historial desde Sheets) ──────────────────────────
 
 // GET /api/loans/catalog/users — lista de usuarios únicos (col E) desde Sheets

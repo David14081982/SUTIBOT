@@ -6,12 +6,12 @@ import {
   RefreshCw, AlertCircle, DollarSign, Calendar, Hash,
   Phone, CreditCard, Users, X, ArrowUp, ArrowDown,
   ArrowUpDown, SlidersHorizontal, Pencil, Save, Plus,
-  CheckCircle, Trash2,
+  CheckCircle, Trash2, Table2,
 } from 'lucide-react';
 import clsx from 'clsx';
 
 // ─── Panel izquierdo: lista de usuarios ────────────────────────────────────────
-function UserList({ users, loading, error, selected, onSelect }) {
+function UserList({ users, loading, error, selected, onSelect, onSendAmort, sendingAmortFolio }) {
   const [search, setSearch] = useState('');
 
   const filtered = users.filter(u =>
@@ -57,36 +57,51 @@ function UserList({ users, loading, error, selected, onSelect }) {
           </div>
         )}
         {!loading && !error && filtered.map(u => (
-          <button
+          <div
             key={u.folio}
-            onClick={() => onSelect(u)}
             className={clsx(
-              'w-full flex items-center gap-2.5 px-4 py-2.5 text-left border-b border-surface-border transition-colors',
+              'w-full flex items-center gap-2.5 px-4 py-2.5 border-b border-surface-border transition-colors cursor-pointer',
               selected === u.folio
                 ? 'bg-lime-50 border-l-2 border-l-lime-500'
                 : 'hover:bg-surface-hover'
             )}
           >
-            <div className="w-7 h-7 rounded-full bg-lime-100 flex items-center justify-center flex-shrink-0">
-              <span className="text-lime-700 text-xs font-bold">
-                {u.nombre[0]?.toUpperCase()}
-              </span>
+            {/* Área clicable principal: selecciona el usuario */}
+            <div className="flex items-center gap-2.5 flex-1 min-w-0 text-left" onClick={() => onSelect(u)}>
+              <div className="w-7 h-7 rounded-full bg-lime-100 flex items-center justify-center flex-shrink-0">
+                <span className="text-lime-700 text-xs font-bold">
+                  {u.nombre[0]?.toUpperCase()}
+                </span>
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className={clsx(
+                  'text-xs font-medium truncate',
+                  selected === u.folio ? 'text-lime-700' : 'text-text-primary'
+                )}>
+                  {u.nombre}
+                </p>
+                <p className="text-xs text-text-muted">
+                  {u.total_prestamos} préstamo{u.total_prestamos !== 1 ? 's' : ''}
+                </p>
+              </div>
+              {selected === u.folio && (
+                <ChevronRight className="w-3.5 h-3.5 text-lime-500 flex-shrink-0" />
+              )}
             </div>
-            <div className="flex-1 min-w-0">
-              <p className={clsx(
-                'text-xs font-medium truncate',
-                selected === u.folio ? 'text-lime-700' : 'text-text-primary'
-              )}>
-                {u.nombre}
-              </p>
-              <p className="text-xs text-text-muted">
-                {u.total_prestamos} préstamo{u.total_prestamos !== 1 ? 's' : ''}
-              </p>
-            </div>
-            {selected === u.folio && (
-              <ChevronRight className="w-3.5 h-3.5 text-lime-500 flex-shrink-0" />
+
+            {/* Botón amortización */}
+            {onSendAmort && (
+              <button
+                onClick={e => { e.stopPropagation(); onSendAmort(u.folio); }}
+                disabled={sendingAmortFolio === u.folio}
+                title="Enviar tabla de amortización de préstamos activos"
+                className="flex-shrink-0 flex items-center gap-1 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-xs font-semibold px-2 py-1 rounded-lg transition-colors disabled:opacity-50"
+              >
+                <Table2 className="w-3 h-3" />
+                {sendingAmortFolio === u.folio ? '…' : 'Amort.'}
+              </button>
             )}
-          </button>
+          </div>
         ))}
       </div>
 
@@ -940,7 +955,20 @@ export default function HistorialPrestamos() {
   const [loansLoading,   setLoansLoading]   = useState(false);
   const [loansError,     setLoansError]     = useState(null);
 
-  const [selectedLoanId, setSelectedLoanId] = useState(null);
+  const [selectedLoanId,    setSelectedLoanId]    = useState(null);
+  const [sendingAmortFolio, setSendingAmortFolio] = useState(null);
+
+  async function handleSendAmortizacion(folio) {
+    if (sendingAmortFolio) return;
+    setSendingAmortFolio(folio);
+    try {
+      await API.post('/loans/send-amortization-by-folio', { folio });
+    } catch (e) {
+      alert(e.response?.data?.error || 'Error al enviar amortización');
+    } finally {
+      setSendingAmortFolio(null);
+    }
+  }
 
   // Cargar usuarios al montar
   useEffect(() => {
@@ -977,7 +1005,7 @@ export default function HistorialPrestamos() {
     <div className="flex h-full overflow-hidden">
 
       {/* ── Panel izquierdo: usuarios ─────────────────────────────────────── */}
-      <aside className="w-64 flex-shrink-0 border-r border-surface-border bg-surface-card flex flex-col overflow-hidden">
+      <aside className="w-80 flex-shrink-0 border-r border-surface-border bg-surface-card flex flex-col overflow-hidden">
         <div className="px-4 py-3 border-b border-surface-border flex items-center gap-2">
           <History className="w-4 h-4 text-lime-600" />
           <h1 className="text-sm font-bold text-text-primary">Historial de Préstamos</h1>
@@ -988,6 +1016,8 @@ export default function HistorialPrestamos() {
           error={usersError}
           selected={selectedUser?.folio ?? null}
           onSelect={handleSelectUser}
+          onSendAmort={handleSendAmortizacion}
+          sendingAmortFolio={sendingAmortFolio}
         />
       </aside>
 

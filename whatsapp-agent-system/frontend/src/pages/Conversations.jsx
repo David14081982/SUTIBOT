@@ -6,7 +6,7 @@ import API from '../lib/api';
 import clsx from 'clsx';
 import {
   Send, Bot, UserCheck, CheckCheck, AlertTriangle,
-  Search, ChevronRight, Inbox, Trash2, X,
+  Search, ChevronRight, Inbox, Trash2, X, Table2,
 } from 'lucide-react';
 import { format, isToday } from 'date-fns';
 import { es } from 'date-fns/locale';
@@ -247,6 +247,7 @@ export default function Conversations() {
   const [filter,        setFilter]    = useState('all');
   const [search,        setSearch]    = useState('');
   const [sending,       setSending]   = useState(false);
+  const [sendingAmort,  setSendingAmort] = useState(false);
   // Estado del modal de borrado
   const [deleteTarget,  setDeleteTarget] = useState(null); // conv a borrar
   const [deleting,      setDeleting]     = useState(false);
@@ -351,6 +352,18 @@ export default function Conversations() {
   async function handleResolve() {
     const { data } = await API.post(`/conversations/${selected.id}/resolve`);
     setSelected(data); loadConvs();
+  }
+
+  async function handleSendAmortization() {
+    if (sendingAmort) return;
+    setSendingAmort(true);
+    try {
+      await API.post(`/conversations/${selected.id}/send-amortization`);
+    } catch (e) {
+      alert(e.response?.data?.error || 'Error al enviar amortización');
+    } finally {
+      setSendingAmort(false);
+    }
   }
 
   // ── Borrar conversación ──────────────────────────────────────────────────────
@@ -534,6 +547,17 @@ export default function Conversations() {
                   </button>
                 </>
               )}
+
+              {/* Botón amortización — visible en todos los estados */}
+              <button
+                onClick={handleSendAmortization}
+                disabled={sendingAmort}
+                title="Enviar tabla de amortización de préstamos activos"
+                className="flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-xs font-semibold px-3 py-2 rounded-xl transition-colors disabled:opacity-50"
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                {sendingAmort ? 'Enviando…' : 'Amortización'}
+              </button>
 
               {/* Botón borrar en el header del chat (solo admin) */}
               {isAdmin && (

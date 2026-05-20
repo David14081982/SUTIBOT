@@ -11,7 +11,7 @@ const { generateToken, authMiddleware, adminOnly } = require('../middleware/auth
 const upload                                       = require('../middleware/upload');
 const { invalidateFAQCache }                       = require('../services/whatsappClient');
 const { getLoanConfigText, setLoanConfigText }     = require('../services/flowService');
-const { reloadKeywords }                           = require('../services/accountStateService');
+const { reloadKeywords, handleAccountState }        = require('../services/accountStateService');
 const multer = require('multer');
 
 // Multer para íconos de plataforma
@@ -238,6 +238,29 @@ router.post('/conversations/:id/resolve', authMiddleware, (req, res) => {
   const updated = resolveConversation(req.params.id);
   req.io?.emit('conversation:updated', { conversationId: updated.id, conversation: updated });
   res.json(updated);
+});
+
+// Enviar tabla de amortización manualmente desde el panel de conversaciones
+router.post('/conversations/:id/send-amortization', authMiddleware, async (req, res) => {
+  const conv = getConversationById(req.params.id);
+  if (!conv) return res.status(404).json({ error: 'No encontrada' });
+  if (!canAccessConversation(conv, req.user))
+    return res.status(403).json({ error: 'Sin acceso a esta conversación' });
+  try {
+    await handleAccountState(
+      conv,
+      conv.phone,
+      conv.phone,
+      (jid, msg)  => waSend(jid, msg, true),
+      (data)      => saveMessage(data),
+      (evt, data) => req.io?.emit(evt, data),
+      (convId)    => escalateToAgent(convId)
+    );
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('[send-amortization]', e.message);
+    res.status(500).json({ error: 'Error al enviar amortización' });
+  }
 });
 
 router.post('/conversations/:id/escalate', authMiddleware, (req, res) => {

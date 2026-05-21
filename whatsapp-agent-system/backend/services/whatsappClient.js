@@ -55,6 +55,34 @@ function markProcessed(id) {
 // con fromMe=true. Guardamos el ID aquí para ignorar ese eco y no duplicarlo.
 const _botSentMsgIds = new Set();
 
+// ─── Huellas de contenido enviado por el bot/agente (dedup secundario) ───────
+// Defensa contra el race en que el eco fromMe llega antes de que se registre
+// el ID en _botSentMsgIds. Si vemos un mensaje fromMe con contenido idéntico
+// a uno enviado por nosotros en los últimos 30 s, lo descartamos.
+// Map<jid:contentHash, timestamp>
+const _botSentContentHashes = new Map();
+const CONTENT_DEDUP_TTL_MS  = 30 * 1000;
+function _hashContent(jid, text) {
+  return `${jid || ''}::${String(text || '').slice(0, 200)}`;
+}
+function _markBotContent(jid, text) {
+  if (!text) return;
+  const key = _hashContent(jid, text);
+  _botSentContentHashes.set(key, Date.now());
+  setTimeout(() => _botSentContentHashes.delete(key), CONTENT_DEDUP_TTL_MS);
+}
+function _isRecentlyBotSent(jid, text) {
+  if (!text) return false;
+  const key = _hashContent(jid, text);
+  const ts  = _botSentContentHashes.get(key);
+  if (!ts) return false;
+  if (Date.now() - ts > CONTENT_DEDUP_TTL_MS) {
+    _botSentContentHashes.delete(key);
+    return false;
+  }
+  return true;
+}
+
 // ─── Mapa en memoria: JID @lid completo → teléfono real ──────────────────────
 const _lidPhoneMap = new Map();
 
@@ -100,6 +128,36 @@ function _enqueueLidMessage(lidJid, msg) {
   console.log(`🕐 @lid pendiente encolado: ${lidJid} (${_lidPendingQueue.get(lidJid).length} en cola)`);
 }
 
+// ─── Reparar contacto lid_ ya creado una vez que se resuelve el teléfono real ─
+// Busca el contacto placeholder "lid_XXXX" en la BD y lo fusiona con el contacto
+// real. Idempotente: si ya fue reparado (broken=null) retorna sin hacer nada.
+function _repairLidContact(lidJid, realPhone) {
+  try {
+    const lidNumeric = lidJid.replace('@lid', '').replace(/[^0-9]/g, '');
+    const broken = db.prepare(
+      "SELECT id FROM contacts WHERE phone=?"
+    ).get(`lid_${lidNumeric}`);
+
+    if (!broken) return;
+
+    const collision = db.prepare("SELECT id FROM contacts WHERE phone=?").get(realPhone);
+    if (!collision) {
+      // El contacto real no existe aún → convertir el placeholder al contacto real
+      db.prepare("UPDATE contacts SET phone=?, jid=?, lid=? WHERE id=?")
+        .run(realPhone, `${realPhone}@s.whatsapp.net`, lidJid, broken.id);
+      console.log(`✅ [lid-repair] Contacto reparado: lid_${lidNumeric} → ${realPhone}`);
+    } else {
+      // El contacto real ya existe → migrar conversaciones y eliminar el placeholder
+      db.prepare("UPDATE conversations SET contact_id=? WHERE contact_id=?")
+        .run(collision.id, broken.id);
+      db.prepare("DELETE FROM contacts WHERE id=?").run(broken.id);
+      console.log(`✅ [lid-repair] Contacto LID fusionado: lid_${lidNumeric} → ${realPhone}`);
+    }
+  } catch(e) {
+    console.warn('[lid-repair-active]', e.message);
+  }
+}
+
 // ─── Resolución activa de @lid via consulta a servidores WA ──────────────────
 // Se lanza en background cuando llega un mensaje con @lid no resuelto.
 // Llama a sock.onWhatsApp() que pregunta a WA por el JID real del LID.
@@ -119,6 +177,7 @@ async function _resolveLidActive(lidJid) {
       _lidPhoneMap.set(lidJid, realPhone);
       try { db.prepare("UPDATE contacts SET lid=? WHERE phone=?").run(lidJid, realPhone); } catch(_) {}
       console.log(`✅ @lid resuelto activamente: ${lidJid} → ${realPhone}`);
+      _repairLidContact(lidJid, realPhone);
       if (_lidPendingQueue.has(lidJid)) await _flushLidQueue(lidJid, realPhone);
     } else {
       console.warn(`⚠️  onWhatsApp() no resolvió ${lidJid} — la cola esperará contacts.upsert`);
@@ -161,28 +220,120 @@ async function _saveOutboundManualMessage(msg) {
   if (msgId) markProcessed(msgId);
 
   const rawPhone = remoteJid.replace('@s.whatsapp.net', '').replace('@lid', '').replace(/[^0-9]/g, '');
-  if (!rawPhone || rawPhone.length > 15) return;
+  if (!rawPhone) return;
+
+  // Si el destino tiene LID >15 dígitos, marcarlo como temporal en vez de descartar
+  let phone = rawPhone;
+  let isUnresolvedLid = false;
+  if (remoteJid.endsWith('@lid')) {
+    const mapped = _lidPhoneMap.get(remoteJid);
+    if (mapped) {
+      phone = mapped;
+    } else {
+      const existing = db.prepare('SELECT phone FROM contacts WHERE lid=?').get(remoteJid);
+      if (existing?.phone) phone = existing.phone;
+      else { phone = `lid_${rawPhone}`; isUnresolvedLid = true; }
+    }
+  } else if (rawPhone.length > 15) {
+    phone = `lid_${rawPhone}`;
+    isUnresolvedLid = true;
+  }
 
   const msgType = Object.keys(msg.message || {})[0];
   let text = '';
+  let mediaMime = '';
+  let isImage = false, isVideo = false, isAudio = false, isDocument = false, isSticker = false;
+  let docFilename = '';
+
   if (msgType === 'conversation' || msgType === 'extendedTextMessage') {
     text = msg.message?.conversation || msg.message?.extendedTextMessage?.text || '';
   } else if (msgType === 'imageMessage') {
-    text = msg.message?.imageMessage?.caption || '🖼️ Imagen';
+    isImage   = true;
+    mediaMime = msg.message?.imageMessage?.mimetype || 'image/jpeg';
+    text      = msg.message?.imageMessage?.caption || '';
+  } else if (msgType === 'videoMessage') {
+    isVideo   = true;
+    mediaMime = msg.message?.videoMessage?.mimetype || 'video/mp4';
+    text      = msg.message?.videoMessage?.caption || '';
   } else if (msgType === 'audioMessage' || msgType === 'pttMessage') {
-    text = '🎤 [Audio]';
-  } else if (msgType === 'documentMessage') {
-    text = msg.message?.documentMessage?.caption || '📄 Documento';
+    isAudio   = true;
+    mediaMime = msg.message?.[msgType]?.mimetype || 'audio/ogg; codecs=opus';
+    text      = '🎤 [Audio]';
+  } else if (msgType === 'documentMessage' || msgType === 'documentWithCaptionMessage') {
+    isDocument = true;
+    const docNode = msgType === 'documentWithCaptionMessage'
+      ? msg.message?.documentWithCaptionMessage?.message?.documentMessage
+      : msg.message?.documentMessage;
+    mediaMime   = docNode?.mimetype || 'application/octet-stream';
+    docFilename = docNode?.fileName || 'documento';
+    text        = docNode?.caption || '';
+  } else if (msgType === 'stickerMessage') {
+    isSticker = true;
+    mediaMime = msg.message?.stickerMessage?.mimetype || 'image/webp';
+  } else if (msgType === 'protocolMessage' || msgType === 'senderKeyDistributionMessage') {
+    return;
+  } else {
+    // Otros tipos: registrar texto representativo
+    text = `📎 [${msgType || 'mensaje'}]`;
   }
-  if (!text.trim()) return;
 
-  const pushName = msg.pushName || rawPhone;
-  const conv = getOrCreateConversation(rawPhone, pushName);
-  try { db.prepare('UPDATE contacts SET jid=? WHERE phone=?').run(remoteJid, rawPhone); } catch(_) {}
+  // Descargar media si aplica
+  let mediaBuffer = null;
+  if (isImage || isVideo || isAudio || isDocument || isSticker) {
+    try {
+      mediaBuffer = await downloadMediaMessage(msg, 'buffer', {}, {
+        logger: pino({ level: 'silent' }),
+        reuploadRequest: sock?.updateMediaMessage,
+      });
+    } catch(err) { console.warn('⚠️  No se pudo descargar media manual:', err.message); }
+  }
 
-  const savedMsg = saveMessage({ conversationId: conv.id, senderType: 'agent', content: text });
+  let _mediaUrl = null, _mediaType = null;
+  if (mediaBuffer) {
+    try {
+      const _ext = isImage    ? (mediaMime.includes('png') ? 'png' : mediaMime.includes('webp') ? 'webp' : mediaMime.includes('gif') ? 'gif' : 'jpg')
+                : isVideo    ? (mediaMime.includes('webm') ? 'webm' : 'mp4')
+                : isSticker  ? 'webp'
+                : isDocument ? (path.extname(docFilename).replace('.', '') || (mediaMime.includes('pdf') ? 'pdf' : 'bin'))
+                : isAudio    ? (mediaMime.includes('mp3') ? 'mp3' : mediaMime.includes('mpeg') ? 'mp3' : 'ogg')
+                : 'bin';
+      const _filename = `wa_${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${_ext}`;
+      fs.writeFileSync(path.join('./data/uploads', _filename), mediaBuffer);
+      _mediaUrl  = `/api/uploads/${_filename}`;
+      _mediaType = isImage ? 'image' : isVideo ? 'video' : isSticker ? 'image' : isAudio ? 'audio' : 'document';
+    } catch(_e) { console.warn('⚠️  No se pudo guardar media manual:', _e.message); }
+  }
+
+  const displayContent = isImage    ? (text || '🖼️ Imagen')
+                       : isVideo    ? (text || '🎬 Video')
+                       : isSticker  ? '🩹 Sticker'
+                       : isDocument ? (text || `📄 ${docFilename}`)
+                       : isAudio    ? text
+                       : text;
+  if (!displayContent.trim() && !_mediaUrl) return;
+
+  // Dedup secundario: si este contenido fue enviado por el bot/agente vía la API,
+  // descartar el eco para evitar duplicados (race con _botSentMsgIds).
+  // Comparamos sobre el texto/caption — coincidencia exacta dentro de 30s.
+  const dedupText = text || displayContent;
+  if (_isRecentlyBotSent(remoteJid, dedupText)) {
+    console.log(`🔁 Eco fromMe deduplicado por contenido: "${dedupText.slice(0, 40)}"`);
+    return;
+  }
+
+  const pushName = msg.pushName || phone;
+  const conv = getOrCreateConversation(phone, pushName);
+  try { db.prepare('UPDATE contacts SET jid=? WHERE phone=?').run(remoteJid, phone); } catch(_) {}
+
+  const savedMsg = saveMessage({
+    conversationId: conv.id,
+    senderType:     'agent',
+    content:        displayContent,
+    media_url:      _mediaUrl,
+    media_type:     _mediaType,
+  });
   emit('message:new', { conversationId: conv.id, message: savedMsg, conversation: conv });
-  console.log(`📲 Mensaje manual desde teléfono — conv #${conv.id}: "${text.slice(0, 60)}"`);
+  console.log(`📲 Mensaje manual desde teléfono — conv #${conv.id}${isUnresolvedLid ? ' (LID temporal)' : ''}: "${displayContent.slice(0, 60)}"`);
 }
 
 function setIO(io) {
@@ -404,24 +555,33 @@ async function connectWhatsApp() {
           db.prepare("UPDATE contacts SET lid=? WHERE phone=?").run(c.lid, realPhone);
         } catch(e) { /* columna puede no existir aún en BD vieja */ }
 
-        // ── Reparar contactos rotos que guardaron el número @lid como phone ──
-        // Ocurre con contactos creados antes de que existiera el manejo de @lid:
-        // su phone es el dígito numérico del lid (ej: "259197082071060") en vez
-        // del teléfono real. Al recibir el evento contacts.upsert los reparamos.
+        // ── Reparar contactos rotos que guardaron el LID como phone ──
+        // Dos formatos posibles según versión del código:
+        //   (a) phone = dígitos puros del lid (legado): "259197082071060"
+        //   (b) phone = "lid_<dígitos>" (nuevo manejo de no resueltos)
         try {
           const lidNumeric = c.lid.replace('@lid', '').replace(/[^0-9]/g, '');
+          const lidPhones  = [lidNumeric, `lid_${lidNumeric}`];
           const broken = db.prepare(
-            "SELECT id FROM contacts WHERE phone=? AND jid LIKE '%@lid%' AND (lid IS NULL OR lid='')"
-          ).get(lidNumeric);
+            `SELECT id FROM contacts WHERE phone IN (${lidPhones.map(() => '?').join(',')}) AND jid LIKE '%@lid%' AND (lid IS NULL OR lid='')`
+          ).get(...lidPhones);
           if (broken) {
             const collision = db.prepare("SELECT id FROM contacts WHERE phone=?").get(realPhone);
             if (!collision) {
               db.prepare("UPDATE contacts SET phone=?, jid=?, lid=? WHERE id=?")
                 .run(realPhone, c.id, c.lid, broken.id);
               console.log(`✅ Contacto reparado: ${lidNumeric} → ${realPhone}`);
+            } else {
+              // Ya existe contacto real: migrar mensajes del roto al real para no perder historial
+              try {
+                db.prepare("UPDATE conversations SET contact_id=? WHERE contact_id=?")
+                  .run(collision.id, broken.id);
+                db.prepare("DELETE FROM contacts WHERE id=?").run(broken.id);
+                console.log(`✅ Contacto LID fusionado al real: ${lidNumeric} → ${realPhone}`);
+              } catch(mergeErr) {
+                console.warn('[lid-repair] No se pudo fusionar contacto:', mergeErr.message);
+              }
             }
-            // Si ya existe un contacto con el teléfono real, el roto queda
-            // marcado como irreparable sin fusión de datos — se deja intacto.
           }
         } catch(e) { console.warn('[lid-repair]', e.message); }
 
@@ -478,13 +638,16 @@ async function connectWhatsApp() {
     });
 
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
-      if (type !== 'notify' && type !== 'append') return;
+      // 'notify'  = mensaje nuevo en tiempo real
+      // 'append'  = sincronización histórica al reconectar (mensajes viejos)
+      // 'prepend' = mensajes anteriores al cursor (sync de historial)
+      if (type !== 'notify' && type !== 'append' && type !== 'prepend') return;
       for (const msg of messages) {
-        // 'append' = sincronización histórica al reconectar.
-        // Solo procesamos fromMe=true (mensajes manuales del teléfono nunca capturados).
-        // Los mensajes de usuarios (fromMe=false) en 'append' ya están en BD
+        // En sync ('append'/'prepend'), solo procesamos fromMe=true
+        // (mensajes manuales del teléfono que nunca capturamos en vivo).
+        // Los mensajes de usuarios (fromMe=false) en sync ya están en BD
         // porque se guardaron cuando llegaron como 'notify' en tiempo real.
-        if (type === 'append' && !msg.key.fromMe) continue;
+        if (type !== 'notify' && !msg.key.fromMe) continue;
         try { await handleIncomingMessage(msg); }
         catch(err) { console.error('❌ Error procesando mensaje:', err.message); }
       }
@@ -520,6 +683,8 @@ async function handleIncomingMessage(msg) {
   let phone = rawPhone;
   if (!phone) return;
 
+  // Bandera: el contacto está identificado solo por @lid (sin teléfono real aún)
+  let isUnresolvedLid = false;
   if (remoteJid.endsWith('@lid')) {
     // 1. Consultar primero el mapa en memoria (contacts.upsert lo llena)
     const mapped = _lidPhoneMap.get(remoteJid);
@@ -531,18 +696,25 @@ async function handleIncomingMessage(msg) {
       if (existing?.phone) {
         phone = existing.phone;
       } else {
-        // 3. LID no resuelto → encolar y lanzar resolución activa via onWhatsApp()
+        // 3. LID no resuelto: NO descartar — guardar con phone temporal basado en lid
+        //    numérico. Se mostrará en el panel marcado como "Sin identificar".
+        //    Cuando _mapLidContact resuelva el teléfono real, se reparará el contacto.
+        //    Mantenemos también la cola para reprocesar la lógica del bot cuando se
+        //    resuelva (FAQ/RAG no responden bien con un phone falso).
+        isUnresolvedLid = true;
+        phone = `lid_${remoteJid.replace('@lid', '').replace(/[^0-9]/g, '')}`;
         _enqueueLidMessage(remoteJid, msg);
         _resolveLidActive(remoteJid);
-        return;
       }
     }
   }
 
-  // Validación E.164: un número real no supera 15 dígitos (ITU-T)
-  if (phone.replace(/[^0-9]/g, '').length > 15) {
-    console.warn(`⚠️  Número inválido (probable LID numérico): "${phone}" — descartado`);
-    return;
+  // Validación E.164: un número real no supera 15 dígitos (ITU-T).
+  // Si es un LID temporal (prefijo lid_) lo dejamos pasar — es un placeholder válido.
+  if (!isUnresolvedLid && phone.replace(/[^0-9]/g, '').length > 15) {
+    console.warn(`⚠️  Número inválido (probable LID numérico no detectado): "${phone}" — guardando como LID temporal`);
+    isUnresolvedLid = true;
+    phone = `lid_${phone}`;
   }
   const pushName = msg.pushName || phone;
   // Guardar JID original para poder responder correctamente
@@ -552,8 +724,14 @@ async function handleIncomingMessage(msg) {
   let text        = '';
   let isAudio     = false;
   let isImage     = false;
+  let isVideo     = false;
+  let isSticker   = false;
+  let isDocument  = false;
+  let isUnsupported = false;   // tipos que registramos en panel pero no procesa el bot
   let mediaBuffer = null;
   let mediaMime   = '';
+  let mediaExt    = '';
+  let docFilename = '';
 
   if (msgType === 'conversation' || msgType === 'extendedTextMessage') {
     text = msg.message?.conversation || msg.message?.extendedTextMessage?.text || '';
@@ -564,11 +742,46 @@ async function handleIncomingMessage(msg) {
     isImage   = true;
     mediaMime = msg.message?.imageMessage?.mimetype || 'image/jpeg';
     text      = msg.message?.imageMessage?.caption || '';
-  } else if (msgType === 'documentMessage') {
-    text = msg.message?.documentMessage?.caption || '';
+  } else if (msgType === 'videoMessage') {
+    isVideo   = true;
+    mediaMime = msg.message?.videoMessage?.mimetype || 'video/mp4';
+    text      = msg.message?.videoMessage?.caption || '';
+  } else if (msgType === 'stickerMessage') {
+    isSticker = true;
+    mediaMime = msg.message?.stickerMessage?.mimetype || 'image/webp';
+  } else if (msgType === 'documentMessage' || msgType === 'documentWithCaptionMessage') {
+    isDocument = true;
+    const docNode = msgType === 'documentWithCaptionMessage'
+      ? msg.message?.documentWithCaptionMessage?.message?.documentMessage
+      : msg.message?.documentMessage;
+    mediaMime   = docNode?.mimetype || 'application/octet-stream';
+    docFilename = docNode?.fileName || 'documento';
+    text        = docNode?.caption || '';
+  } else if (msgType === 'locationMessage' || msgType === 'liveLocationMessage') {
+    isUnsupported = true;
+    const loc = msg.message?.[msgType] || {};
+    text = `📍 Ubicación${loc.name ? `: ${loc.name}` : ''}${loc.degreesLatitude && loc.degreesLongitude ? ` (${loc.degreesLatitude}, ${loc.degreesLongitude})` : ''}`;
+  } else if (msgType === 'contactMessage' || msgType === 'contactsArrayMessage') {
+    isUnsupported = true;
+    text = '👤 Contacto compartido';
+  } else if (msgType === 'pollCreationMessage' || msgType === 'pollCreationMessageV3') {
+    isUnsupported = true;
+    text = `📊 Encuesta: ${msg.message?.[msgType]?.name || 'sin título'}`;
+  } else if (msgType === 'reactionMessage') {
+    // Reacciones se registran como "mensaje" pequeño con el emoji
+    isUnsupported = true;
+    text = `↩️ Reacción: ${msg.message?.reactionMessage?.text || ''}`;
+  } else if (msgType === 'protocolMessage' || msgType === 'senderKeyDistributionMessage') {
+    // Mensajes de protocolo internos de WhatsApp — descartar silenciosamente
+    return;
+  } else if (msgType) {
+    // Tipo desconocido — registrar para visibilidad pero no ejecutar bot
+    isUnsupported = true;
+    text = `📎 Mensaje no soportado (${msgType})`;
+    console.warn(`⚠️  Tipo de mensaje no manejado: ${msgType}`);
   }
 
-  if (isAudio || isImage) {
+  if (isAudio || isImage || isVideo || isSticker || isDocument) {
     try {
       mediaBuffer = await downloadMediaMessage(msg, 'buffer', {}, {
         logger: pino({ level: 'silent' }),
@@ -584,45 +797,88 @@ async function handleIncomingMessage(msg) {
       text = transcript;
       console.log(`📝 Transcripción: "${text}"`);
     } else {
-      await sendMessageToJid(remoteJid,
-        `🎤 Hola, soy ${getBotName()}. Recibí tu audio pero no pude entenderlo. ¿Podrías escribir tu pregunta?`);
-      return;
+      // Sin transcripción: aún así registrar el audio en el panel
+      text = '🎤 [Audio sin transcripción]';
+      if (!isUnresolvedLid) {
+        await sendMessageToJid(remoteJid,
+          `🎤 Hola, soy ${getBotName()}. Recibí tu audio pero no pude entenderlo. ¿Podrías escribir tu pregunta?`);
+      }
     }
   }
 
-  if (!text.trim() && !isImage) return;
-  console.log(`📩 ${pushName}: ${isImage ? `[Imagen]${text ? ` "${text}"` : ''}` : text}`);
+  // Asegurar que siempre haya un displayContent para guardar en BD (no descartar)
+  if (!text.trim() && !isImage && !isVideo && !isSticker && !isDocument) {
+    // No hubo texto ni media reconocible → solo abortar si tampoco hubo msgType útil
+    if (!msgType) return;
+    text = '📎 [Mensaje vacío]';
+  }
+  console.log(`📩 ${pushName}: ${isImage ? `[Imagen]${text ? ` "${text}"` : ''}`
+                                : isVideo ? `[Video]${text ? ` "${text}"` : ''}`
+                                : isSticker ? '[Sticker]'
+                                : isDocument ? `[Doc:${docFilename}]${text ? ` "${text}"` : ''}`
+                                : text}`);
 
   const conv = getOrCreateConversation(phone, pushName);
   // Actualizar JID real del contacto
   try { db.prepare("UPDATE contacts SET jid=? WHERE phone=?").run(originalJid, phone); } catch(e) {}
 
-  // ── Persistir imagen recibida en disco ──────────────────────────────────────
-  let _imageUrl = null;
-  if (isImage && mediaBuffer) {
+  // ── Persistir media recibida en disco ──────────────────────────────────────
+  let _mediaUrl  = null;
+  let _mediaType = null;
+  if (mediaBuffer && (isImage || isVideo || isSticker || isDocument || isAudio)) {
     try {
-      const _ext      = mediaMime.includes('png') ? 'png'
-                      : mediaMime.includes('webp') ? 'webp'
-                      : mediaMime.includes('gif')  ? 'gif'
-                      : 'jpg';
+      const _ext = isImage    ? (mediaMime.includes('png') ? 'png' : mediaMime.includes('webp') ? 'webp' : mediaMime.includes('gif') ? 'gif' : 'jpg')
+                : isVideo    ? (mediaMime.includes('webm') ? 'webm' : 'mp4')
+                : isSticker  ? 'webp'
+                : isDocument ? (path.extname(docFilename).replace('.', '') || (mediaMime.includes('pdf') ? 'pdf' : 'bin'))
+                : isAudio    ? (mediaMime.includes('mp3') ? 'mp3' : mediaMime.includes('mpeg') ? 'mp3' : 'ogg')
+                : 'bin';
       const _filename = `wa_${Date.now()}_${Math.random().toString(36).slice(2, 10)}.${_ext}`;
       fs.writeFileSync(path.join('./data/uploads', _filename), mediaBuffer);
-      _imageUrl = `/api/uploads/${_filename}`;
-      console.log(`🖼️  Imagen guardada: ${_filename}`);
-    } catch(_e) { console.warn('⚠️  No se pudo guardar imagen recibida:', _e.message); }
+      _mediaUrl  = `/api/uploads/${_filename}`;
+      _mediaType = isImage    ? 'image'
+                 : isVideo    ? 'video'
+                 : isSticker  ? 'image'
+                 : isAudio    ? 'audio'
+                 : 'document';
+      console.log(`💾 Media guardada: ${_filename} (${_mediaType})`);
+    } catch(_e) { console.warn('⚠️  No se pudo guardar media recibida:', _e.message); }
   }
 
-  const displayContent = isAudio ? `🎤 [Audio]: ${text}`
-                       : isImage ? (text || '🖼️ Imagen')
+  const displayContent = isAudio    ? (text.startsWith('🎤') ? text : `🎤 [Audio]: ${text}`)
+                       : isImage    ? (text || '🖼️ Imagen')
+                       : isVideo    ? (text || '🎬 Video')
+                       : isSticker  ? '🩹 Sticker'
+                       : isDocument ? (text || `📄 ${docFilename}`)
                        : text;
   const savedMsg = saveMessage({
     conversationId: conv.id,
     senderType:     'user',
     content:        displayContent,
-    media_url:      _imageUrl,
-    media_type:     _imageUrl ? 'image' : null,
+    media_url:      _mediaUrl,
+    media_type:     _mediaType,
   });
   emit('message:new', { conversationId: conv.id, message: savedMsg, conversation: conv });
+
+  // Si el LID no está resuelto, no ejecutamos el bot (no podemos buscar el contacto
+  // por phone real, los flujos lo necesitan). Cuando el LID se resuelva, el contacto
+  // se reparará/fusionará y los siguientes mensajes funcionarán normalmente.
+  if (isUnresolvedLid) {
+    console.log(`⏸️  Bot pausado: LID no resuelto (${originalJid}) — mensaje registrado en panel`);
+    return;
+  }
+
+  // Tipos no procesables por el bot (ubicación, contacto, encuesta, reacción…)
+  if (isUnsupported) {
+    emit('conversation:updated', { conversationId: conv.id });
+    return;
+  }
+
+  // Sticker o video sin caption: solo registrar, sin procesar texto vacío en bot
+  if ((isSticker || (isVideo && !text.trim())) && conv.status !== 'active') {
+    emit('conversation:updated', { conversationId: conv.id });
+    return;
+  }
 
   // Agente tiene la conversación activa — bot no interfiere
   if (conv.status === 'active') {
@@ -698,11 +954,20 @@ async function handleIncomingMessage(msg) {
     const botMsg = saveMessage({ conversationId: conv.id, senderType: 'bot', content: botResponse.text });
     emit('message:new', { conversationId: conv.id, message: botMsg });
 
-    // Enviar media adjunta del FAQ si existe
+    // Enviar media adjunta del FAQ si existe — y registrarla en el panel
     if (botResponse.media_url && botResponse.media_type) {
       const filePath = path.join('./data/uploads', path.basename(botResponse.media_url));
       if (fs.existsSync(filePath)) {
         await sendFAQMedia(remoteJid, filePath, botResponse.media_type, botResponse.media_caption);
+        // Guardar el mensaje de media del bot para que se vea en el panel
+        const mediaMsg = saveMessage({
+          conversationId: conv.id,
+          senderType:     'bot',
+          content:        botResponse.media_caption || (botResponse.media_type === 'image' ? '🖼️ Imagen' : botResponse.media_type === 'video' ? '🎬 Video' : '📄 Documento'),
+          media_url:      botResponse.media_url,
+          media_type:     botResponse.media_type,
+        });
+        emit('message:new', { conversationId: conv.id, message: mediaMsg });
       }
     }
     console.log(`✅ Respondido vía ${botResponse.source} — conv #${conv.id}`);
@@ -876,11 +1141,14 @@ async function sendMessageToJid(jid, text) {
     return false;
   }
   try {
+    // Pre-registrar el contenido por si el eco llega antes de que await retorne
+    _markBotContent(jid, text);
     const sent = await sock.sendMessage(jid, { text });
     // Marcar el ID del mensaje enviado para ignorar su eco (fromMe=true) en messages.upsert
     if (sent?.key?.id) {
       _botSentMsgIds.add(sent.key.id);
-      setTimeout(() => _botSentMsgIds.delete(sent.key.id), 60 * 1000);
+      // 5 min: cubre redes lentas, retransmisiones y syncs de Baileys
+      setTimeout(() => _botSentMsgIds.delete(sent.key.id), 5 * 60 * 1000);
     }
     console.log(`✅ Enviado a: ${jid}`);
     return true;
@@ -893,18 +1161,25 @@ async function sendMessageToJid(jid, text) {
 async function sendFAQMedia(jid, filePath, mediaType, caption) {
   if (!sock || connectionStatus !== 'connected') return false;
   try {
+    // Pre-registrar el caption (o nombre de archivo) para dedup secundario
+    _markBotContent(jid, caption || path.basename(filePath));
     const buf = fs.readFileSync(filePath);
+    let sent;
     if (mediaType === 'image') {
-      await sock.sendMessage(jid, { image: buf, caption: caption || '' });
+      sent = await sock.sendMessage(jid, { image: buf, caption: caption || '' });
     } else if (mediaType === 'video') {
-      await sock.sendMessage(jid, { video: buf, caption: caption || '' });
+      sent = await sock.sendMessage(jid, { video: buf, caption: caption || '' });
     } else {
-      await sock.sendMessage(jid, {
+      sent = await sock.sendMessage(jid, {
         document: buf,
         mimetype: 'application/pdf',
         fileName: path.basename(filePath),
         caption:  caption || '',
       });
+    }
+    if (sent?.key?.id) {
+      _botSentMsgIds.add(sent.key.id);
+      setTimeout(() => _botSentMsgIds.delete(sent.key.id), 5 * 60 * 1000);
     }
     return true;
   } catch(err) {

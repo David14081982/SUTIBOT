@@ -86,6 +86,35 @@ function _isRecentlyBotSent(jid, text) {
 // ─── Mapa en memoria: JID @lid completo → teléfono real ──────────────────────
 const _lidPhoneMap = new Map();
 
+// ─── Enriquecer nombre de contacto desde la sincronización de WhatsApp ───────
+// Baileys entrega en contacts.upsert/contacts.update varios nombres posibles:
+//   c.notify       = pushName (el nombre que la persona se puso a sí misma)
+//   c.name         = nombre de TU agenda (sincronizado del teléfono vinculado)
+//   c.verifiedName = nombre verificado de cuentas de negocio
+// El bot solo usaba pushName (vía msg.pushName), por eso los contactos sin
+// nombre público se quedaban con el número aunque sí estuvieran en la agenda.
+//
+// Esta función rellena el nombre SOLO cuando el contacto ya existe y su nombre
+// actual es un "fallback" (vacío o el propio teléfono). Nunca pisa un nombre
+// real ya establecido y nunca crea contactos nuevos (no contamina la lista con
+// toda la agenda).
+function _applyContactNameFromSync(phone, candidateName) {
+  if (!phone || !candidateName) return;
+  candidateName = String(candidateName).trim();
+  if (!candidateName) return;
+  try {
+    const existing = db.prepare('SELECT id, name FROM contacts WHERE phone=?').get(phone);
+    if (!existing) return;                       // solo enriquecemos contactos ya existentes
+    const cur = (existing.name || '').trim();
+    const isFallback = !cur || cur === phone;    // sin nombre o mostrando el número
+    if (isFallback && candidateName !== cur) {
+      db.prepare("UPDATE contacts SET name=?, updated_at=datetime('now') WHERE id=?")
+        .run(candidateName, existing.id);
+      console.log(`📇 Nombre de agenda/sync aplicado a ${phone}: "${candidateName}"`);
+    }
+  } catch (e) { /* tabla/columna ausente — ignorar silenciosamente */ }
+}
+
 // ─── Cola de mensajes pendientes por LID no resuelto ─────────────────────────
 // { lidJid → [ { msg, ts } ] }  — expiran tras 10 min
 const _lidPendingQueue = new Map();
@@ -593,12 +622,21 @@ async function connectWhatsApp() {
       }
     };
 
+    // Aplica nombre de agenda/perfil a un contacto sincronizado.
+    // Prioridad: pushName (notify) → nombre de agenda (name) → verificado.
+    const _syncContactName = (c) => {
+      if (!c.id || !c.id.endsWith('@s.whatsapp.net')) return; // solo con teléfono real
+      const phone = c.id.replace('@s.whatsapp.net', '').replace(/[^0-9]/g, '');
+      const candidate = (c.notify || c.name || c.verifiedName || '').trim();
+      if (phone && candidate) _applyContactNameFromSync(phone, candidate);
+    };
+
     sock.ev.on('contacts.upsert', (contacts) => {
-      for (const c of contacts) _mapLidContact(c);
+      for (const c of contacts) { _mapLidContact(c); _syncContactName(c); }
     });
 
     sock.ev.on('contacts.update', (contacts) => {
-      for (const c of contacts) _mapLidContact(c);
+      for (const c of contacts) { _mapLidContact(c); _syncContactName(c); }
     });
 
     sock.ev.on('connection.update', async (update) => {
@@ -821,7 +859,10 @@ async function handleIncomingMessage(msg) {
                                 : isDocument ? `[Doc:${docFilename}]${text ? ` "${text}"` : ''}`
                                 : text}`);
 
-  const conv = getOrCreateConversation(phone, pushName);
+  // Para el nombre del contacto pasamos msg.pushName (no `pushName`, que cae al
+  // teléfono): si el mensaje no trae pushName, pasamos null para NO degradar un
+  // nombre ya guardado (p.ej. el de tu agenda) sobrescribiéndolo con el número.
+  const conv = getOrCreateConversation(phone, msg.pushName || null);
   // Actualizar JID real del contacto
   try { db.prepare("UPDATE contacts SET jid=? WHERE phone=?").run(originalJid, phone); } catch(e) {}
 

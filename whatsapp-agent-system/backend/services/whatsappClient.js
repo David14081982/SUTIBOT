@@ -321,8 +321,11 @@ async function _saveOutboundManualMessage(msg) {
     return;
   }
 
-  const pushName = msg.pushName || phone;
-  const conv = getOrCreateConversation(phone, pushName);
+  // OJO: en mensajes salientes (fromMe), msg.pushName es el nombre de la PROPIA
+  // cuenta del bot (p.ej. "Finanzas Sutisssteson"), NO el del contacto destinatario.
+  // Por eso NO lo usamos como nombre: pasamos null para no pisar el nombre real del
+  // contacto. El nombre real se establece desde los mensajes entrantes del usuario.
+  const conv = getOrCreateConversation(phone, null);
   try { db.prepare('UPDATE contacts SET jid=? WHERE phone=?').run(remoteJid, phone); } catch(_) {}
 
   const savedMsg = saveMessage({
